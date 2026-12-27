@@ -1,4 +1,4 @@
--- sl4sh loader. This is the only file end users run. It checks the key with
+﻿-- sl4sh loader. This is the only file end users run. It checks the key with
 -- KeyAuth, then fetches the real hub (hub.luau) from GitHub and runs it,
 -- passing along the proof of a valid key so hub.luau can verify it itself
 -- and refuses to run on its own if someone grabs it straight from GitHub.
@@ -11,7 +11,11 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 -- Where hub.luau lives. Point this at the raw file once it's pushed to GitHub,
 -- e.g. "https://raw.githubusercontent.com/<user>/<repo>/main/hub.luau".
-local HUB_URL = "https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/hub.luau"
+-- raw.githubusercontent.com caches a file for a few minutes per URL; the query
+-- string busts that cache so a fresh push to GitHub is picked up right away.
+local function hubUrl()
+	return "https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/hub.luau?v=" .. tostring(os.time())
+end
 
 for _, child in ipairs(playerGui:GetChildren()) do
 	if child.Name == "SL4SHKeyGate" then
@@ -62,7 +66,7 @@ if sessionCached and sessionCached.validUntil and os.time() < sessionCached.vali
 		name = "Laughrush43's Application", ownerid = "NrJkJVlaCK", version = "1.0",
 		key = sessionCached.key, hwid = gethwid(), sessionid = sessionCached.sessionid,
 	}
-	local ok, src = pcall(function() return game:HttpGet(HUB_URL) end)
+	local ok, src = pcall(function() return game:HttpGet(hubUrl()) end)
 	if ok and src and src ~= "" then
 		local fn = loadstring(src)
 		if fn then
@@ -340,7 +344,7 @@ getgenv().__sl4shAuth = {
 	key = validKey, hwid = validHwid, sessionid = validSessionid,
 }
 
-local ok, src = pcall(function() return game:HttpGet(HUB_URL) end)
+local ok, src = pcall(function() return game:HttpGet(hubUrl()) end)
 if not ok or not src or src == "" then
 	warn("sl4sh loader: hub.luau'ni yuklab bo'lmadi: " .. tostring(src))
 	return
