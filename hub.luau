@@ -30,11 +30,11 @@ end
 
 --==================== sl4sh: only runs when the loader called it ====================
 -- hub.luau refuses to boot on its own. The loader is the only thing that ever
--- sets __sl4shAuth, and only after KeyAuth already accepted a key - but a
--- public raw-GitHub link is still readable by anyone, so this does its own
--- live KeyAuth re-check with whatever key/hwid the loader handed it, rather
--- than trusting that flag by itself. Someone pulling this file straight off
--- GitHub and running it alone has no way to pass that re-check.
+-- sets __sl4shAuth, and only after our key-auth backend already accepted a
+-- key - but a public raw-GitHub link is still readable by anyone, so this
+-- does its own live re-check with whatever key/hwid the loader handed it,
+-- rather than trusting that flag by itself. Someone pulling this file
+-- straight off GitHub and running it alone has no way to pass that re-check.
 do
 	local HttpService = game:GetService("HttpService")
 	local auth = getgenv().__sl4shAuth
@@ -43,38 +43,14 @@ do
 		return
 	end
 
-	local function keyauthGet(params)
-		local query = {}
-		for k, v in pairs(params) do
-			table.insert(query, k .. "=" .. HttpService:UrlEncode(tostring(v)))
-		end
-		local ok, resp = pcall(function()
-			return game:HttpGet((auth.api or "https://keyauth.win/api/1.3/") .. "?" .. table.concat(query, "&"))
-		end)
-		if not ok then
-			return false, nil
-		end
-		local okDecode, data = pcall(function()
-			return HttpService:JSONDecode(resp)
-		end)
-		if not okDecode then
-			return false, nil
-		end
-		return true, data
+	local AUTH_API = "https://sl4sh-auth.laughrush43.workers.dev/license"
+	local url = AUTH_API .. "?key=" .. HttpService:UrlEncode(auth.key) .. "&hwid=" .. HttpService:UrlEncode(auth.hwid)
+	local ok, resp = pcall(function() return game:HttpGet(url) end)
+	local okDecode, licData = false, nil
+	if ok then
+		okDecode, licData = pcall(function() return HttpService:JSONDecode(resp) end)
 	end
-
-	local okInit, initData = keyauthGet({
-		name = auth.name, ownerid = auth.ownerid, type = "init", ver = auth.version,
-	})
-	local sessionid = okInit and initData and initData.success and initData.sessionid
-	local okLic, licData = false, nil
-	if sessionid then
-		okLic, licData = keyauthGet({
-			name = auth.name, ownerid = auth.ownerid, type = "license",
-			key = auth.key, hwid = auth.hwid, ver = auth.version, sessionid = sessionid,
-		})
-	end
-	if not (okLic and licData and licData.success) then
+	if not (ok and okDecode and licData and licData.success) then
 		warn("sl4sh: hub.luau kalitni qayta tekshirishda rad etdi: "
 			.. tostring(licData and licData.message or "ulanib bo'lmadi"))
 		return
