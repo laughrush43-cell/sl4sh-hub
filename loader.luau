@@ -257,10 +257,8 @@ submit.MouseLeave:Connect(function()
 end)
 
 -- Where a player gets a key if they don't have one: a LootLabs ad-wall link
--- that lands on the backend's own /getkey page. Swap this for the real
--- LootLabs smart-link once it's set up; for now it points straight at the
--- key page so the flow can be tested end to end.
-local GET_KEY_URL = "https://sl4sh-auth.laughrush43.workers.dev/getkey"
+-- that lands on the backend's own /getkey page after they clear the tasks.
+local GET_KEY_URL = "https://links.lootlabs.gg/s?nqSqUPsB"
 
 local getKeyBtn = Instance.new("TextButton")
 getKeyBtn.AutoButtonColor = false
