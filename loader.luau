@@ -1,4 +1,4 @@
-﻿-- sl4sh loader. This is the only file end users run. It checks the key with
+-- sl4sh loader. This is the only file end users run. It checks the key with
 -- KeyAuth, then fetches the real hub (hub.luau) from GitHub and runs it,
 -- passing along the proof of a valid key so hub.luau can verify it itself
 -- and refuses to run on its own if someone grabs it straight from GitHub.
