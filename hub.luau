@@ -81,12 +81,145 @@ do
 	end
 end
 
+--==================== sl4sh: usage stats, saved to this device ====================
+-- Shares one file on disk with loader.luau (which only ever touches .key).
+-- Everything here lives under .stats so the two scripts never step on each other.
+local HttpService = game:GetService("HttpService")
+local SL4SH_DATA_FILE = "sl4sh_data.json"
+
+local function sl4shLoadData()
+	local ok, raw = pcall(readfile, SL4SH_DATA_FILE)
+	if not ok or not raw or raw == "" then
+		return {}
+	end
+	local okDecode, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okDecode or type(data) ~= "table" then
+		return {}
+	end
+	return data
+end
+
+local function sl4shSaveData(data)
+	pcall(writefile, SL4SH_DATA_FILE, HttpService:JSONEncode(data))
+end
+
+local sl4shData = sl4shLoadData()
+sl4shData.stats = sl4shData.stats or {}
+local stats = sl4shData.stats
+stats.totalUsageSeconds = stats.totalUsageSeconds or 0
+stats.totalKeysRedeemed = stats.totalKeysRedeemed or 0
+stats.totalAvatarsCopied = stats.totalAvatarsCopied or 0
+stats.totalNicknameChanges = stats.totalNicknameChanges or 0
+stats.totalCarSpawns = stats.totalCarSpawns or 0
+stats.commandCounts = stats.commandCounts or {}
+stats.totalDistance = stats.totalDistance or 0
+stats.longestSessionSeconds = stats.longestSessionSeconds or 0
+
+-- Language: English by default; Settings lets a player switch to Russian or
+-- Uzbek. The choice is saved to disk and takes effect the next time the hub
+-- loads (tab names, card titles and subtitles only - everything else stays English).
+sl4shData.lang = sl4shData.lang or "en"
+local sl4shLang = sl4shData.lang
+local STR = {
+	["Player"] = { ru = "Игрок", uz = "O'yinchi" },
+	["House"] = { ru = "Дом", uz = "Uy" },
+	["Cars"] = { ru = "Машины", uz = "Mashinalar" },
+	["Items"] = { ru = "Предметы", uz = "Buyumlar" },
+	["Settings"] = { ru = "Настройки", uz = "Sozlamalar" },
+	["Profile & Avatar"] = { ru = "Профиль и аватар", uz = "Profil va Avatar" },
+	["Nickname, bio, look"] = { ru = "Ник, био, внешность", uz = "Nik, bio, korinish" },
+	["Movement & Players"] = { ru = "Движение и игроки", uz = "Harakat va O'yinchilar" },
+	["Speed, fly, noclip, select"] = { ru = "Скорость, полёт, нокпип, выбор", uz = "Tezlik, uchish, noclip, tanlash" },
+	["Plot"] = { ru = "Участок", uz = "Uchastka" },
+	["Claim and travel"] = { ru = "Занять и телепорт", uz = "Egallash va borish" },
+	["Door & Access"] = { ru = "Дверь и доступ", uz = "Eshik va Kirish" },
+	["Garage"] = { ru = "Гараж", uz = "Garaj" },
+	["Spawn and despawn"] = { ru = "Создать и убрать", uz = "Chiqarish va olib tashlash" },
+	["Tuning"] = { ru = "Тюнинг", uz = "Tyuning" },
+	["Multipliers (1x = stock)"] = { ru = "Множители (1x = стандарт)", uz = "Koeffitsientlar (1x = standart)" },
+	["Inventory"] = { ru = "Инвентарь", uz = "Yuk (inventar)" },
+	["Backpack items"] = { ru = "Предметы рюкзака", uz = "Ryukzakdagi buyumlar" },
+	["Catalog"] = { ru = "Каталог", uz = "Katalog" },
+	["Pick from catalog or equip owned"] = { ru = "Выбрать из каталога или надеть своё", uz = "Katalogdan tanlang yoki o'zingizni kiying" },
+	["Appearance"] = { ru = "Внешний вид", uz = "Korinish" },
+	["This menu's look"] = { ru = "Вид этого меню", uz = "Shu menyuning ko'rinishi" },
+	["Hub"] = { ru = "Хаб", uz = "Markaz (Hub)" },
+	["Toggle key, background"] = { ru = "Клавиша, фон", uz = "Tugma, fon" },
+}
+local function L(s)
+	local entry = STR[s]
+	if not entry then
+		return s
+	end
+	return entry[sl4shLang] or s
+end
+
+local sl4shAlive = true
+local sl4shSessionStart = os.clock()
+local sl4shLastTick = sl4shSessionStart
+
+local function sl4shPersistStats()
+	local now = os.clock()
+	stats.totalUsageSeconds += (now - sl4shLastTick)
+	sl4shLastTick = now
+	local sessionElapsed = now - sl4shSessionStart
+	if sessionElapsed > stats.longestSessionSeconds then
+		stats.longestSessionSeconds = sessionElapsed
+	end
+	sl4shSaveData(sl4shData)
+end
+
+task.spawn(function()
+	while sl4shAlive do
+		task.wait(15)
+		if sl4shAlive then
+			sl4shPersistStats()
+		end
+	end
+end)
+
+-- Distance walked: sampled once a second, ignoring big jumps (teleports, carries).
+task.spawn(function()
+	local lastPos
+	while sl4shAlive do
+		task.wait(1)
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			if lastPos then
+				local d = (hrp.Position - lastPos).Magnitude
+				if d < 150 then
+					stats.totalDistance += d
+				end
+			end
+			lastPos = hrp.Position
+		else
+			lastPos = nil
+		end
+	end
+end)
+
+local function sl4shCountCommand(label)
+	stats.commandCounts[label] = (stats.commandCounts[label] or 0) + 1
+end
+
+local function sl4shMostUsedCommand()
+	local bestName, bestCount = "-", 0
+	for name, count in pairs(stats.commandCounts) do
+		if count > bestCount then
+			bestName, bestCount = name, count
+		end
+	end
+	return bestName, bestCount
+end
+
 --==================== sl4sh: boot the Obdurate logic layer, hide its own UI ====================
 -- This file is the UI only. It loads the existing client hub script (unchanged logic:
 -- speed/fly/noclip, house, cars, items, piano, avatar...) from the same Workspace folder,
 -- keeps every system it starts running, and just hides its native window so this one
 -- shows instead. If it is already loaded (re-running this file), it reuses it as-is.
 local api
+local nativeGui
 local function tryBootObdurate()
 	if getgenv().__Obdurate and getgenv().__Obdurate.api then
 		return true
@@ -125,6 +258,7 @@ do
 		api = obd.api
 		if obd.gui then
 			obd.gui.Enabled = false
+			nativeGui = obd.gui
 		end
 	end
 	api = api or {}
@@ -152,6 +286,8 @@ local T = {
 	Card2Band = Color3.fromRGB(52, 70, 100),
 	Button = Color3.fromRGB(44, 60, 88),
 	ButtonBand = Color3.fromRGB(60, 84, 122),
+	Danger = Color3.fromRGB(150, 42, 50),
+	DangerBand = Color3.fromRGB(200, 64, 72),
 	Hover = Color3.fromRGB(38, 52, 80),
 	Text = Color3.fromRGB(240, 239, 245),
 	Sub = Color3.fromRGB(146, 145, 159),
@@ -246,6 +382,7 @@ local function layer(obj, base, band, depth)
 	}, obj)
 	table.insert(glasses, { grad = a, axis = "X", depth = depth })
 	table.insert(glasses, { grad = b, axis = "Y", depth = depth })
+	return a, b
 end
 
 -- Glare: a round soft light drawn over the layer under the real cursor, only while the cursor is inside it.
@@ -876,6 +1013,7 @@ function C.Textbox(parent, label, default, placeholder, onSubmit)
 	local box = make("TextBox", {
 		Text = default or "", PlaceholderText = placeholder or "", Font = T.Font, TextSize = 13,
 		TextColor3 = T.Text, PlaceholderColor3 = T.Muted, ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true,
 		BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0), ZIndex = 2,
 		Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.55, 0, 1, 0),
 	}, row)
@@ -887,6 +1025,45 @@ function C.Textbox(parent, label, default, placeholder, onSubmit)
 	end)
 	return {
 		Set = function(v) box.Text = v end,
+	}
+end
+
+-- A button with two states (eg. Spawn/Despawn, Spectate/Stop): one label+color while
+-- off, another while on. onActivate(wasOn) runs the real action and returns the new
+-- state; the button only flips once that call says so.
+function C.ToggleButton(parent, offText, onText, onActivate, startOn)
+	local row = newRow(parent, offText, 42)
+	local btn = make("TextButton", {
+		Text = startOn and onText or offText, Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
+		TextColor3 = T.Text, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0),
+	}, row)
+	corner(btn, R_BOX)
+	stroke(btn)
+	local gradX = layer(btn, T.Button, T.ButtonBand, 0.9)
+	juice(btn, 0.96)
+	local state = startOn and true or false
+	local function paint()
+		btn.Text = state and onText or offText
+		local base, band = state and T.Danger or T.Button, state and T.DangerBand or T.ButtonBand
+		gradX.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, base),
+			ColorSequenceKeypoint.new(0.5, band),
+			ColorSequenceKeypoint.new(1, base),
+		})
+	end
+	paint()
+	btn.Activated:Connect(function()
+		local newState = onActivate(state)
+		if newState ~= nil then
+			state = newState
+			paint()
+		end
+	end)
+	return {
+		Set = function(v)
+			state = v and true or false
+			paint()
+		end,
 	}
 end
 
@@ -1023,9 +1200,9 @@ stroke(gear)
 juice(gear, 0.92)
 
 local closeBtn = make("TextButton", {
-	Name = "Close", Text = "Close", Font = T.FontBold, TextSize = 12, TextColor3 = T.Text, AutoButtonColor = false,
+	Name = "Close", Text = "\xE2\x9C\x95", Font = T.FontBold, TextSize = 16, TextColor3 = T.Text, AutoButtonColor = false,
 	BackgroundColor3 = T.Card, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
-	Position = UDim2.new(1, -52, 0.5, 0), Size = UDim2.fromOffset(56, 30),
+	Position = UDim2.new(1, -52, 0.5, 0), Size = UDim2.fromOffset(30, 30),
 }, header)
 corner(closeBtn, R_SMALL)
 stroke(closeBtn)
@@ -1135,6 +1312,209 @@ local profBtn = make("TextButton", {
 corner(profBtn, R_FULL)
 stroke(profBtn)
 juice(profBtn, 0.9)
+
+--==================== PROFILE / STATS WINDOW (read-only, like a storage locker) ====================
+-- Wrapped in `do...end`: this file is one huge chunk already near Luau's per-function
+-- local-register ceiling, so everything here that nothing past this block needs by
+-- name stays scoped to it and frees its registers once the block ends.
+local openProfileModal, showConfirm, sl4shDeleteScript
+do
+local function sl4shFormatSeconds(s)
+	s = math.floor(s or 0)
+	local h = math.floor(s / 3600)
+	local m = math.floor((s % 3600) / 60)
+	if h > 0 then
+		return h .. "h " .. m .. "m"
+	end
+	return m .. "m " .. (s % 60) .. "s"
+end
+
+local function sl4shFormatNumber(n)
+	n = math.floor(n or 0)
+	local s = tostring(n)
+	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return out:gsub("^,", "")
+end
+
+local profileBlocker = make("TextButton", {
+	Name = "ProfileBlocker", Text = "", AutoButtonColor = false, BackgroundColor3 = T.Main,
+	BackgroundTransparency = 0.45, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+	Visible = false, ZIndex = 199,
+}, screenGui)
+
+local profileModal = make("Frame", {
+	Name = "ProfileModal", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(380, 440), BackgroundColor3 = WHITE, BorderSizePixel = 0,
+	Visible = false, ZIndex = 200,
+}, screenGui)
+corner(profileModal, R_BOX)
+stroke(profileModal)
+layer(profileModal, T.Card, T.CardBand, 0.9)
+addGlare(profileModal, 0.012)
+
+local profileHeader = make("Frame", {
+	BackgroundTransparency = 1, Position = UDim2.fromOffset(18, 16), Size = UDim2.new(1, -36, 0, 24), ZIndex = 201,
+}, profileModal)
+make("TextLabel", {
+	BackgroundTransparency = 1, Size = UDim2.new(1, -34, 1, 0), Text = "Profile",
+	Font = T.FontBold, TextSize = 17, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 201,
+}, profileHeader)
+local profileCloseBtn = make("TextButton", {
+	Text = "\xE2\x9C\x95", Font = T.FontBold, TextSize = 14, TextColor3 = T.Text, AutoButtonColor = false,
+	BackgroundColor3 = T.Card2, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(26, 26), ZIndex = 201,
+}, profileHeader)
+corner(profileCloseBtn, R_SMALL)
+stroke(profileCloseBtn)
+juice(profileCloseBtn, 0.93)
+
+local profileList = make("ScrollingFrame", {
+	Name = "List", BackgroundTransparency = 1, BorderSizePixel = 0,
+	Position = UDim2.fromOffset(18, 52), Size = UDim2.new(1, -36, 1, -68),
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollBarThickness = 3, ScrollBarImageColor3 = T.Accent, ZIndex = 201,
+}, profileModal)
+make("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, profileList)
+
+local profileRowValues = {}
+local function profileRow(labelText)
+	local row = make("Frame", {
+		BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), ZIndex = 201,
+	}, profileList)
+	make("TextLabel", {
+		BackgroundTransparency = 1, Size = UDim2.new(0.6, 0, 1, 0), Text = labelText,
+		Font = T.Font, TextSize = 13, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 201,
+	}, row)
+	local valueLbl = make("TextLabel", {
+		BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.new(0.4, 0, 1, 0), Text = "-", Font = T.FontBold, TextSize = 13, TextColor3 = T.Text,
+		TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 201,
+	}, row)
+	make("Frame", {
+		BackgroundColor3 = T.Border, BorderSizePixel = 0, Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1),
+		ZIndex = 201,
+	}, row)
+	profileRowValues[labelText] = valueLbl
+	return valueLbl
+end
+
+profileRow("Total usage time")
+profileRow("Keys redeemed")
+profileRow("Avatars copied")
+profileRow("Nickname changes")
+profileRow("Car spawns")
+profileRow("Most used command")
+profileRow("Distance walked")
+profileRow("This session")
+profileRow("Longest session")
+
+local function refreshProfileModal()
+	sl4shPersistStats()
+	local bestName, bestCount = sl4shMostUsedCommand()
+	profileRowValues["Total usage time"].Text = sl4shFormatSeconds(stats.totalUsageSeconds)
+	profileRowValues["Keys redeemed"].Text = sl4shFormatNumber(stats.totalKeysRedeemed)
+	profileRowValues["Avatars copied"].Text = sl4shFormatNumber(stats.totalAvatarsCopied)
+	profileRowValues["Nickname changes"].Text = sl4shFormatNumber(stats.totalNicknameChanges)
+	profileRowValues["Car spawns"].Text = sl4shFormatNumber(stats.totalCarSpawns)
+	profileRowValues["Most used command"].Text = bestCount > 0 and (bestName .. " (" .. bestCount .. ")") or "-"
+	profileRowValues["Distance walked"].Text = sl4shFormatNumber(stats.totalDistance) .. " studs"
+	profileRowValues["This session"].Text = sl4shFormatSeconds(os.clock() - sl4shSessionStart)
+	profileRowValues["Longest session"].Text = sl4shFormatSeconds(stats.longestSessionSeconds)
+end
+
+function openProfileModal()
+	refreshProfileModal()
+	profileBlocker.Visible = true
+	profileModal.Visible = true
+end
+
+local function closeProfileModal()
+	profileBlocker.Visible = false
+	profileModal.Visible = false
+end
+
+profileBlocker.Activated:Connect(closeProfileModal)
+profileCloseBtn.Activated:Connect(closeProfileModal)
+
+--==================== CONFIRM DIALOG (generic yes/no warning) ====================
+local confirmBlocker = make("TextButton", {
+	Name = "ConfirmBlocker", Text = "", AutoButtonColor = false, BackgroundColor3 = T.Main,
+	BackgroundTransparency = 0.45, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+	Visible = false, ZIndex = 219,
+}, screenGui)
+local confirmBox = make("Frame", {
+	Name = "ConfirmBox", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(320, 190), BackgroundColor3 = WHITE, BorderSizePixel = 0, Visible = false, ZIndex = 220,
+}, screenGui)
+corner(confirmBox, R_BOX)
+stroke(confirmBox)
+layer(confirmBox, T.Card, T.CardBand, 0.9)
+local confirmTitle = make("TextLabel", {
+	BackgroundTransparency = 1, Position = UDim2.fromOffset(18, 16), Size = UDim2.new(1, -36, 0, 22),
+	Text = "", Font = T.FontBold, TextSize = 16, TextColor3 = T.Danger,
+	TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 221,
+}, confirmBox)
+local confirmMessage = make("TextLabel", {
+	BackgroundTransparency = 1, Position = UDim2.fromOffset(18, 44), Size = UDim2.new(1, -36, 0, 90),
+	Text = "", Font = T.Font, TextSize = 13, TextColor3 = T.Sub, TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 221,
+}, confirmBox)
+local confirmNo = make("TextButton", {
+	Text = "Cancel", Font = T.FontBold, TextSize = 13, TextColor3 = T.Text, AutoButtonColor = false,
+	BackgroundColor3 = T.Card2, BorderSizePixel = 0, Position = UDim2.new(0, 18, 1, -54),
+	Size = UDim2.new(0.5, -24, 0, 38), ZIndex = 221,
+}, confirmBox)
+corner(confirmNo, R_SMALL)
+stroke(confirmNo)
+juice(confirmNo, 0.95)
+local confirmYes = make("TextButton", {
+	Text = "Confirm", Font = T.FontBold, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false,
+	BackgroundColor3 = T.Danger, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -18, 1, -54), Size = UDim2.new(0.5, -24, 0, 38), ZIndex = 221,
+}, confirmBox)
+corner(confirmYes, R_SMALL)
+stroke(confirmYes)
+layer(confirmYes, T.Danger, T.DangerBand, 0.9)
+juice(confirmYes, 0.95)
+
+local confirmPending
+local function closeConfirm()
+	confirmBlocker.Visible = false
+	confirmBox.Visible = false
+	confirmPending = nil
+end
+function showConfirm(title, message, onConfirm)
+	confirmTitle.Text = title
+	confirmMessage.Text = message
+	confirmPending = onConfirm
+	confirmBlocker.Visible = true
+	confirmBox.Visible = true
+end
+confirmBlocker.Activated:Connect(closeConfirm)
+confirmNo.Activated:Connect(closeConfirm)
+confirmYes.Activated:Connect(function()
+	local fn = confirmPending
+	closeConfirm()
+	if fn then
+		fn()
+	end
+end)
+
+function sl4shDeleteScript()
+	sl4shAlive = false
+	sl4shPersistStats()
+	getgenv().__sl4shAuth = nil
+	for _, g in ipairs({ screenGui, backdrop, toastGui, confirmBlocker, confirmBox }) do
+		if g and g.Parent then
+			g:Destroy()
+		end
+	end
+	if blur and blur.Parent then
+		blur:Destroy()
+	end
+	warn("sl4sh: script o'chirildi. Qayta ishlatish uchun loaderni qayta run qiling.")
+end
+end
 
 --==================== CONTENT ====================
 local content = make("Frame", {
@@ -1461,28 +1841,42 @@ local profileData = {
 local hubKey = Enum.KeyCode.RightShift
 local playerOptionList = otherPlayerOptions()
 local selectedItem = ITEM_NAMES[1]
-local avatarFileOptionList = avatarFileOptions()
-local selectedAvatarFile = avatarFileOptionList[1]
+local controls = {}
+
+-- The native hub's own Avatar Library modal lives on its ScreenGui, which stays
+-- disabled while this UI is up (see tryBootObdurate). Flip it on just long enough
+-- to show the modal, then back off once the player closes it.
+local function openAvatarLibrary()
+	api.openAvatarModal()
+	if not nativeGui then
+		return
+	end
+	nativeGui.Enabled = true
+	task.spawn(function()
+		while true do
+			local state = api.getAvatarModalState and api.getAvatarModalState()
+			if not state or not state.visible then
+				break
+			end
+			task.wait(0.25)
+		end
+		nativeGui.Enabled = false
+	end)
+end
 
 local TABS = {
 	{ name = "Player", cards = {
 		{ title = "Profile & Avatar", sub = "Nickname, bio, look", items = {
 			{ "textbox", "Nickname", profileData.Nickname, "Nickname", function(v) profileData.Nickname = v end },
 			{ "textbox", "Bio", profileData.Bio, "Bio", function(v) profileData.Bio = v end },
-			{ "button", "Save Profile", function() api.saveProfile(profileData.Nickname, profileData.Bio) end },
-			{ "button", "Copy Avatar", function()
-				api.copyAvatar()
-				task.delay(1, refreshAvatarViewport)
+			{ "button", "Save Profile", function()
+				if profileData.Nickname ~= (player:GetAttribute("PhoneDisplayName") or player.DisplayName or "") then
+					stats.totalNicknameChanges += 1
+				end
+				api.saveProfile(profileData.Nickname, profileData.Bio)
 			end },
-			{ "button", "Avatar Library", function() api.openAvatarModal() end },
 			{ "toggle", "Headless", false, function(v) api.setHeadless(v) task.delay(0.5, refreshAvatarViewport) end },
 			{ "toggle", "Korblox Leg", false, function(v) api.setKorbloxLeg(v) task.delay(0.5, refreshAvatarViewport) end },
-			{ "button", "Save My Avatar", function() api.saveAvatarFile(player.Name) end },
-			{ "dropdown", "Saved File", avatarFileOptionList, avatarFileOptionList[1], function(v) selectedAvatarFile = v end },
-			{ "button", "Load Selected File", function()
-				api.loadAvatarFile(selectedAvatarFile)
-				task.delay(1, refreshAvatarViewport)
-			end },
 		} },
 		{ title = "Movement & Players", sub = "Speed, fly, noclip, select", items = {
 			{ "toggle", "Noclip", false, function(v) api.setNoclip(v) end },
@@ -1503,10 +1897,23 @@ local TABS = {
 				end
 			end },
 			{ "button", "Clear Selection", function() api.clearSelectedPlayers() end },
+			{ "button", "Copy Avatar", function()
+				stats.totalAvatarsCopied += 1
+				api.copyAvatar()
+				task.delay(1, refreshAvatarViewport)
+			end },
+			{ "button", "Avatar Library", function() openAvatarLibrary() end },
 			{ "button", "Carry Selected", function() api.fireCarry() end },
 			{ "button", "Teleport To Selected", function() api.fireTeleportToPlayer() end },
-			{ "button", "Spectate Selected", function() api.setSpectate() end },
-			{ "button", "Stop Spectate", function() api.stopSpectate() end },
+			{ "toggleButton", "Spectate Selected", "Stop Spectate", function(wasOn)
+				if wasOn then
+					api.stopSpectate()
+					return false
+				else
+					api.setSpectate()
+					return true
+				end
+			end },
 		} },
 	} },
 	{ name = "House", cards = {
@@ -1524,9 +1931,28 @@ local TABS = {
 	} },
 	{ name = "Cars", cards = {
 		{ title = "Garage", sub = "Spawn and despawn", items = {
-			{ "button", "Spawn Spark (Free)", function() api.spawnCar("Metro") end },
-			{ "button", "Spawn Malibu (VIP)", function() api.spawnCar("Crest") end },
-			{ "button", "Despawn Car", function() api.despawnCar() end },
+			{ "toggleButton", "Spawn Spark (Free)", "Despawn Car", function(wasOn)
+				if wasOn then
+					api.despawnCar()
+					return false
+				else
+					stats.totalCarSpawns += 1
+					api.spawnCar("Metro")
+					if controls["Spawn Malibu (VIP)"] then controls["Spawn Malibu (VIP)"].api.Set(false) end
+					return true
+				end
+			end },
+			{ "toggleButton", "Spawn Malibu (VIP)", "Despawn Car", function(wasOn)
+				if wasOn then
+					api.despawnCar()
+					return false
+				else
+					stats.totalCarSpawns += 1
+					api.spawnCar("Crest")
+					if controls["Spawn Spark (Free)"] then controls["Spawn Spark (Free)"].api.Set(false) end
+					return true
+				end
+			end },
 			{ "button", "Refresh Cars", function() api.refreshCars() end },
 		} },
 		{ title = "Tuning", sub = "Multipliers (1x = stock)", items = {
@@ -1560,6 +1986,13 @@ local TABS = {
 			{ "button", "Reset all", function() Settings.reset() end },
 		} },
 		{ title = "Hub", sub = "Toggle key, background", items = {
+			{ "dropdown", "Language", { "English", "Russian", "Uzbek" },
+				sl4shLang == "ru" and "Russian" or sl4shLang == "uz" and "Uzbek" or "English",
+				function(v)
+					sl4shData.lang = v == "Russian" and "ru" or v == "Uzbek" and "uz" or "en"
+					sl4shSaveData(sl4shData)
+					notify("Language", "Saved - reopen the hub to apply it")
+				end },
 			{ "keybind", "Toggle Key", "RightShift", function(bound)
 				if bound and bound ~= "None" then
 					local ok, code = pcall(function() return Enum.KeyCode[bound] end)
@@ -1570,11 +2003,17 @@ local TABS = {
 			end },
 			{ "textbox", "Background Image Id", "", "rbxassetid number", function(v) api.setBackgroundImage(v) end },
 			{ "button", "Refresh Appearance", function() api.refreshAppearance() end },
+			{ "dangerButton", "Delete Script", function()
+				showConfirm(
+					"Delete Script",
+					"This shuts the whole script down - not just closing the menu. To use it again you will have to run the loader from scratch. Continue?",
+					sl4shDeleteScript
+				)
+			end },
 		} },
 	} },
 }
 
-local controls = {}
 local function buildItem(body, item)
 	local kind, label = item[1], item[2]
 	local api, default, callback
@@ -1593,7 +2032,32 @@ local function buildItem(body, item)
 		C.Textbox(body, label, item[3], item[4], item[5])
 	elseif kind == "button" then
 		C.Button(body, label, function()
+			sl4shCountCommand(label)
 			notify(label, "Done")
+			if item[3] then
+				item[3]()
+			end
+		end)
+	elseif kind == "toggleButton" then
+		local onText, onActivate = item[3], item[4]
+		callback = onActivate
+		api = C.ToggleButton(body, label, onText, function(wasOn)
+			sl4shCountCommand(wasOn and onText or label)
+			local newState = onActivate(wasOn)
+			notify(newState and onText or label, "Done")
+			return newState
+		end)
+	elseif kind == "dangerButton" then
+		local row = newRow(body, label, 42)
+		local btn = make("TextButton", {
+			Name = (label:gsub(" ", "")), Text = label, Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
+			TextColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0),
+		}, row)
+		corner(btn, R_BOX)
+		stroke(btn)
+		layer(btn, T.Danger, T.DangerBand, 0.9)
+		juice(btn, 0.96)
+		btn.Activated:Connect(function()
 			if item[3] then
 				item[3]()
 			end
@@ -1743,8 +2207,8 @@ local function setHead(slot, view)
 		if slot.headToken ~= token then
 			return
 		end
-		slot.title.Text = view.data.title
-		slot.sub.Text = view.data.sub or ""
+		slot.title.Text = L(view.data.title)
+		slot.sub.Text = L(view.data.sub or "")
 		slot.master.Track.Visible = view.data.master == true
 		slot.master.Set(view.masterOn, true)
 		tween(slot.title, { TextTransparency = 0 }, 0.25)
@@ -1942,7 +2406,7 @@ local function selectTab(i)
 		})
 		tween(navDots[idx], { BackgroundTransparency = active and 0 or 1 })
 	end
-	pillText.Text = TABS[i].name
+	pillText.Text = L(TABS[i].name)
 	for si, slot in ipairs(slots) do
 		local data = TABS[i].cards[si]
 		slot.card.Visible = data ~= nil
@@ -1954,7 +2418,7 @@ end
 
 for i, tab in ipairs(TABS) do
 	local item = make("TextButton", {
-		Name = "Tab" .. i, Text = tab.name, Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
+		Name = "Tab" .. i, Text = L(tab.name), Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
 		BackgroundColor3 = T.Hover, BackgroundTransparency = 1, BorderSizePixel = 0,
 		TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Left,
 		Size = UDim2.new(1, 0, 0, 38), LayoutOrder = i,
@@ -2214,7 +2678,7 @@ local function onClose() setOpen(false) end
 closeBtn.Activated:Connect(onClose)
 dimmer.Activated:Connect(onClose)
 gear.Activated:Connect(function() selectTab(6) end)
-profBtn.Activated:Connect(function() notify("Profile", "Opened") end)
+profBtn.Activated:Connect(openProfileModal)
 
 UserInputService.InputBegan:Connect(function(input, gp)
 	if gp then

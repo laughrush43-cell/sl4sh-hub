@@ -19,13 +19,48 @@ for _, child in ipairs(playerGui:GetChildren()) do
 	end
 end
 
+-- Everything saved for this player lives in one file on their own device:
+-- their last working key (so they don't have to type it in every run) and,
+-- once hub.luau is running, their usage stats.
+local DATA_FILE = "sl4sh_data.json"
+
+local function loadData()
+	local ok, raw = pcall(readfile, DATA_FILE)
+	if not ok or not raw or raw == "" then
+		return {}
+	end
+	local okDecode, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okDecode or type(data) ~= "table" then
+		return {}
+	end
+	return data
+end
+
+local function saveData(data)
+	pcall(writefile, DATA_FILE, HttpService:JSONEncode(data))
+end
+
+local diskData = loadData()
+
+-- Runs fn now, then tops the wait up to at least `seconds` total - so a near-
+-- instant network check still reads on screen as a real "Checking key..." beat.
+local function waitAtLeast(seconds, fn)
+	local start = os.clock()
+	local a, b, c = fn()
+	local elapsed = os.clock() - start
+	if elapsed < seconds then
+		task.wait(seconds - elapsed)
+	end
+	return a, b, c
+end
+
 -- A cached, still-unexpired key from an earlier run this session skips the
 -- whole gate and goes straight to fetching hub.luau.
-local cached = getgenv().__sl4shKey
-if cached and cached.validUntil and os.time() < cached.validUntil and cached.key then
+local sessionCached = getgenv().__sl4shKey
+if sessionCached and sessionCached.validUntil and os.time() < sessionCached.validUntil and sessionCached.key then
 	getgenv().__sl4shAuth = {
 		name = "Laughrush43's Application", ownerid = "NrJkJVlaCK", version = "1.0",
-		key = cached.key, hwid = gethwid(), sessionid = cached.sessionid,
+		key = sessionCached.key, hwid = gethwid(), sessionid = sessionCached.sessionid,
 	}
 	local ok, src = pcall(function() return game:HttpGet(HUB_URL) end)
 	if ok and src and src ~= "" then
@@ -220,7 +255,34 @@ end
 
 local validated = false
 local validKey, validHwid, validSessionid
-if sessionid then
+
+-- A key saved on this device from an earlier run: show "Checking key..." for
+-- a real 3 seconds while it's re-verified live, then skip straight in.
+if sessionid and type(diskData.key) == "string" and diskData.key ~= "" then
+	status.Text = "Kalit tekshirilmoqda..."
+	local savedHwid = gethwid()
+	local ok, data = waitAtLeast(3, function()
+		return keyauthGet({
+			name = KEYAUTH_NAME, ownerid = KEYAUTH_OWNERID, type = "license",
+			key = diskData.key, hwid = savedHwid, ver = KEYAUTH_VERSION, sessionid = sessionid,
+		})
+	end)
+	if ok and data and data.success then
+		validKey, validHwid, validSessionid = diskData.key, savedHwid, sessionid
+		local timeleft = 86400
+		if data.info and data.info.subscriptions and data.info.subscriptions[1] then
+			timeleft = tonumber(data.info.subscriptions[1].timeleft) or timeleft
+		end
+		getgenv().__sl4shKey = { validUntil = os.time() + timeleft, key = diskData.key, sessionid = sessionid }
+		validated = true
+		status.Text = "Ochildi!"
+	else
+		diskData.key = nil
+		saveData(diskData)
+	end
+end
+
+if sessionid and not validated then
 	status.Text = "Kalitingizni kiriting"
 	box.Visible = true
 	submit.Visible = true
@@ -242,6 +304,10 @@ if sessionid then
 				timeleft = tonumber(data.info.subscriptions[1].timeleft) or timeleft
 			end
 			getgenv().__sl4shKey = { validUntil = os.time() + timeleft, key = key, sessionid = sessionid }
+			diskData.key = key
+			diskData.stats = diskData.stats or {}
+			diskData.stats.totalKeysRedeemed = (diskData.stats.totalKeysRedeemed or 0) + 1
+			saveData(diskData)
 			validKey, validHwid, validSessionid = key, hwid, sessionid
 			validated = true
 			status.Text = "Ochildi!"
