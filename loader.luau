@@ -258,7 +258,7 @@ end)
 
 -- Where a player gets a key if they don't have one: a LootLabs ad-wall link
 -- that lands on the backend's own /getkey page after they clear the tasks.
-local GET_KEY_URL = "https://links.lootlabs.gg/s?nqSqUPsB"
+local GET_KEY_URL = "https://loot-link.com/s?nqSqUPsB"
 
 local getKeyBtn = Instance.new("TextButton")
 getKeyBtn.AutoButtonColor = false
