@@ -1,7 +1,8 @@
 -- sl4sh loader. This is the only file end users run. It checks the key with
--- KeyAuth, then fetches the real hub (hub.luau) from GitHub and runs it,
--- passing along the proof of a valid key so hub.luau can verify it itself
--- and refuses to run on its own if someone grabs it straight from GitHub.
+-- our own key-auth backend (Cloudflare Worker), then fetches the real hub
+-- (hub.luau) from GitHub and runs it, passing along the proof of a valid key
+-- so hub.luau can verify it itself and refuses to run on its own if someone
+-- grabs it straight from GitHub.
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -9,12 +10,31 @@ local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- Where hub.luau lives. Point this at the raw file once it's pushed to GitHub,
--- e.g. "https://raw.githubusercontent.com/<user>/<repo>/main/hub.luau".
--- raw.githubusercontent.com caches a file for a few minutes per URL; the query
--- string busts that cache so a fresh push to GitHub is picked up right away.
-local function hubUrl()
-	return "https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/hub.luau?v=" .. tostring(os.time())
+-- Where hub.luau lives. raw.githubusercontent.com caches the "main" branch
+-- URL hard and ignores cache-busting query strings, so a push can take a
+-- long time to actually show up there. Instead, ask the GitHub API (which
+-- isn't cached the same way) for main's latest commit SHA, then fetch the
+-- raw file pinned to that exact SHA - a per-SHA URL is immutable, so caching
+-- it is never stale, and it's always the real latest push.
+local function hubSrc()
+	local ok, apiResp = pcall(function()
+		return game:HttpGet("https://api.github.com/repos/laughrush43-cell/sl4sh-hub/commits/main")
+	end)
+	local sha
+	if ok then
+		local okDecode, data = pcall(function() return HttpService:JSONDecode(apiResp) end)
+		if okDecode and data and data.sha then
+			sha = data.sha
+		end
+	end
+	local url = sha
+		and ("https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/" .. sha .. "/hub.luau")
+		or ("https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/hub.luau?v=" .. tostring(os.time()))
+	local okSrc, src = pcall(function() return game:HttpGet(url) end)
+	if okSrc then
+		return src
+	end
+	return nil
 end
 
 for _, child in ipairs(playerGui:GetChildren()) do
@@ -62,12 +82,9 @@ end
 -- whole gate and goes straight to fetching hub.luau.
 local sessionCached = getgenv().__sl4shKey
 if sessionCached and sessionCached.validUntil and os.time() < sessionCached.validUntil and sessionCached.key then
-	getgenv().__sl4shAuth = {
-		name = "Laughrush43's Application", ownerid = "NrJkJVlaCK", version = "1.0",
-		key = sessionCached.key, hwid = gethwid(), sessionid = sessionCached.sessionid,
-	}
-	local ok, src = pcall(function() return game:HttpGet(hubUrl()) end)
-	if ok and src and src ~= "" then
+	getgenv().__sl4shAuth = { key = sessionCached.key, hwid = gethwid() }
+	local src = hubSrc()
+	if src and src ~= "" then
 		local fn = loadstring(src)
 		if fn then
 			pcall(fn)
@@ -76,19 +93,11 @@ if sessionCached and sessionCached.validUntil and os.time() < sessionCached.vali
 	return
 end
 
-local KEYAUTH_NAME = "Laughrush43's Application"
-local KEYAUTH_OWNERID = "NrJkJVlaCK"
-local KEYAUTH_VERSION = "1.0"
-local KEYAUTH_API = "https://keyauth.win/api/1.3/"
+local AUTH_API = "https://sl4sh-auth.laughrush43.workers.dev/license"
 
-local function keyauthGet(params)
-	local query = {}
-	for k, v in pairs(params) do
-		table.insert(query, k .. "=" .. HttpService:UrlEncode(tostring(v)))
-	end
-	local ok, resp = pcall(function()
-		return game:HttpGet(KEYAUTH_API .. "?" .. table.concat(query, "&"))
-	end)
+local function checkLicense(key, hwid)
+	local url = AUTH_API .. "?key=" .. HttpService:UrlEncode(key) .. "&hwid=" .. HttpService:UrlEncode(hwid)
+	local ok, resp = pcall(function() return game:HttpGet(url) end)
 	if not ok then
 		return false, nil, "Internetga ulanishda xatolik"
 	end
@@ -131,7 +140,7 @@ backdrop.Parent = gateGui
 local card = Instance.new("Frame")
 card.AnchorPoint = Vector2.new(0.5, 0.5)
 card.Position = UDim2.fromScale(0.5, 0.5)
-card.Size = UDim2.fromOffset(340, 236)
+card.Size = UDim2.fromOffset(340, 272)
 card.BackgroundColor3 = Color3.new(1, 1, 1)
 card.BorderSizePixel = 0
 card.Parent = gateGui
@@ -247,37 +256,43 @@ submit.MouseLeave:Connect(function()
 	submitGrad.Rotation = 90
 end)
 
-local sessionid
-local okInit, initData, initErr = keyauthGet({
-	name = KEYAUTH_NAME, ownerid = KEYAUTH_OWNERID, type = "init", ver = KEYAUTH_VERSION,
-})
-if okInit and initData and initData.success then
-	sessionid = initData.sessionid
-else
-	status.Text = "Xatolik: " .. tostring((initData and initData.message) or initErr or "noma'lum")
-end
+-- Where a player gets a key if they don't have one: a LootLabs ad-wall link
+-- that lands on the backend's own /getkey page. Swap this for the real
+-- LootLabs smart-link once it's set up; for now it points straight at the
+-- key page so the flow can be tested end to end.
+local GET_KEY_URL = "https://sl4sh-auth.laughrush43.workers.dev/getkey"
+
+local getKeyBtn = Instance.new("TextButton")
+getKeyBtn.AutoButtonColor = false
+getKeyBtn.BackgroundTransparency = 1
+getKeyBtn.Position = UDim2.fromOffset(16, 230)
+getKeyBtn.Size = UDim2.new(1, -32, 0, 26)
+getKeyBtn.Text = "Kalit yo'qmi? Havolani nusxalash"
+getKeyBtn.Font = GT_FONT
+getKeyBtn.TextSize = 13
+getKeyBtn.TextColor3 = GT_ACCENT
+getKeyBtn.Visible = false
+getKeyBtn.Parent = card
+getKeyBtn.MouseButton1Click:Connect(function()
+	local ok = pcall(setclipboard, GET_KEY_URL)
+	getKeyBtn.Text = ok and "Nusxalandi! Brauzerda oching" or GET_KEY_URL
+end)
 
 local validated = false
-local validKey, validHwid, validSessionid
+local validKey, validHwid
 
 -- A key saved on this device from an earlier run: show "Checking key..." for
 -- a real 3 seconds while it's re-verified live, then skip straight in.
-if sessionid and type(diskData.key) == "string" and diskData.key ~= "" then
+if type(diskData.key) == "string" and diskData.key ~= "" then
 	status.Text = "Kalit tekshirilmoqda..."
 	local savedHwid = gethwid()
 	local ok, data = waitAtLeast(3, function()
-		return keyauthGet({
-			name = KEYAUTH_NAME, ownerid = KEYAUTH_OWNERID, type = "license",
-			key = diskData.key, hwid = savedHwid, ver = KEYAUTH_VERSION, sessionid = sessionid,
-		})
+		return checkLicense(diskData.key, savedHwid)
 	end)
 	if ok and data and data.success then
-		validKey, validHwid, validSessionid = diskData.key, savedHwid, sessionid
-		local timeleft = 86400
-		if data.info and data.info.subscriptions and data.info.subscriptions[1] then
-			timeleft = tonumber(data.info.subscriptions[1].timeleft) or timeleft
-		end
-		getgenv().__sl4shKey = { validUntil = os.time() + timeleft, key = diskData.key, sessionid = sessionid }
+		validKey, validHwid = diskData.key, savedHwid
+		local timeleft = tonumber(data.timeleft) or 86400
+		getgenv().__sl4shKey = { validUntil = os.time() + timeleft, key = diskData.key }
 		validated = true
 		status.Text = "Ochildi!"
 	else
@@ -286,10 +301,11 @@ if sessionid and type(diskData.key) == "string" and diskData.key ~= "" then
 	end
 end
 
-if sessionid and not validated then
+if not validated then
 	status.Text = "Kalitingizni kiriting"
 	box.Visible = true
 	submit.Visible = true
+	getKeyBtn.Visible = true
 
 	local function tryKey()
 		local key = box.Text
@@ -298,25 +314,20 @@ if sessionid and not validated then
 		end
 		submit.Text = "Tekshirilmoqda..."
 		local hwid = gethwid()
-		local ok, data, err = keyauthGet({
-			name = KEYAUTH_NAME, ownerid = KEYAUTH_OWNERID, type = "license",
-			key = key, hwid = hwid, ver = KEYAUTH_VERSION, sessionid = sessionid,
-		})
+		local ok, data, err = checkLicense(key, hwid)
 		if ok and data and data.success then
-			local timeleft = 86400
-			if data.info and data.info.subscriptions and data.info.subscriptions[1] then
-				timeleft = tonumber(data.info.subscriptions[1].timeleft) or timeleft
-			end
-			getgenv().__sl4shKey = { validUntil = os.time() + timeleft, key = key, sessionid = sessionid }
+			local timeleft = tonumber(data.timeleft) or 86400
+			getgenv().__sl4shKey = { validUntil = os.time() + timeleft, key = key }
 			diskData.key = key
 			diskData.stats = diskData.stats or {}
 			diskData.stats.totalKeysRedeemed = (diskData.stats.totalKeysRedeemed or 0) + 1
 			saveData(diskData)
-			validKey, validHwid, validSessionid = key, hwid, sessionid
+			validKey, validHwid = key, hwid
 			validated = true
 			status.Text = "Ochildi!"
 			box.Visible = false
 			submit.Visible = false
+			getKeyBtn.Visible = false
 		else
 			submit.Text = "Ochish"
 			status.Text = tostring((data and data.message) or err or "Kalit noto'g'ri")
@@ -337,16 +348,13 @@ end
 task.wait(0.4)
 gateGui:Destroy()
 
--- Proof hub.luau re-checks live against KeyAuth before it boots, so pulling
+-- Proof hub.luau re-checks live against the backend before it boots, so pulling
 -- hub.luau straight off GitHub and running it without a valid key does nothing.
-getgenv().__sl4shAuth = {
-	name = KEYAUTH_NAME, ownerid = KEYAUTH_OWNERID, version = KEYAUTH_VERSION,
-	key = validKey, hwid = validHwid, sessionid = validSessionid,
-}
+getgenv().__sl4shAuth = { key = validKey, hwid = validHwid }
 
-local ok, src = pcall(function() return game:HttpGet(hubUrl()) end)
-if not ok or not src or src == "" then
-	warn("sl4sh loader: hub.luau'ni yuklab bo'lmadi: " .. tostring(src))
+local src = hubSrc()
+if not src or src == "" then
+	warn("sl4sh loader: hub.luau'ni yuklab bo'lmadi")
 	return
 end
 local fn, compileErr = loadstring(src)
