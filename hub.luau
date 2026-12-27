@@ -419,9 +419,9 @@ local function glassButton(btn, base, band, depth, radius)
 	}, btn)
 	corner(glass, radius)
 	stroke(glass)
-	layer(glass, base, band, depth)
+	local gradX, gradY = layer(glass, base, band, depth)
 	addGlare(btn, 0.012)
-	return lbl
+	return lbl, gradX, gradY
 end
 
 -- Move the anchor to the centre without moving the object on screen.
@@ -1010,16 +1010,14 @@ end
 function C.ToggleButton(parent, offText, onText, onActivate, startOn)
 	local row = newRow(parent, offText, 42)
 	local btn = make("TextButton", {
-		Text = startOn and onText or offText, Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
-		TextColor3 = T.Text, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0),
+		Text = "", Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
+		BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0),
 	}, row)
-	corner(btn, R_BOX)
-	stroke(btn)
-	local gradX = layer(btn, T.Button, T.ButtonBand, 0.9)
+	local lbl, gradX = glassButton(btn, T.Button, T.ButtonBand, 0.9, R_BOX)
 	juice(btn, 0.96)
 	local state = startOn and true or false
 	local function paint()
-		btn.Text = state and onText or offText
+		lbl.Text = state and onText or offText
 		local base, band = state and T.Danger or T.Button, state and T.DangerBand or T.ButtonBand
 		gradX.Color = ColorSequence.new({
 			ColorSequenceKeypoint.new(0, base),
@@ -1444,13 +1442,13 @@ corner(confirmNo, R_SMALL)
 stroke(confirmNo)
 juice(confirmNo, 0.95)
 local confirmYes = make("TextButton", {
-	Text = "Confirm", Font = T.FontBold, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false,
-	BackgroundColor3 = T.Danger, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
+	Text = "", Font = T.FontBold, TextSize = 13, AutoButtonColor = false,
+	BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -18, 1, -54), Size = UDim2.new(0.5, -24, 0, 38), ZIndex = 221,
 }, confirmBox)
-corner(confirmYes, R_SMALL)
-stroke(confirmYes)
-layer(confirmYes, T.Danger, T.DangerBand, 0.9)
+local confirmYesLbl = glassButton(confirmYes, T.Danger, T.DangerBand, 0.9, R_SMALL)
+confirmYesLbl.Text = "Confirm"
+confirmYesLbl.TextColor3 = Color3.new(1, 1, 1)
 juice(confirmYes, 0.95)
 
 local confirmPending
@@ -2026,12 +2024,12 @@ local function buildItem(body, item)
 	elseif kind == "dangerButton" then
 		local row = newRow(body, label, 42)
 		local btn = make("TextButton", {
-			Name = (label:gsub(" ", "")), Text = label, Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
-			TextColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0),
+			Name = (label:gsub(" ", "")), Text = "", Font = T.FontBold, TextSize = 14, AutoButtonColor = false,
+			BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0),
 		}, row)
-		corner(btn, R_BOX)
-		stroke(btn)
-		layer(btn, T.Danger, T.DangerBand, 0.9)
+		local lbl = glassButton(btn, T.Danger, T.DangerBand, 0.9, R_BOX)
+		lbl.Text = label
+		lbl.TextColor3 = Color3.new(1, 1, 1)
 		juice(btn, 0.96)
 		btn.Activated:Connect(function()
 			if item[3] then
