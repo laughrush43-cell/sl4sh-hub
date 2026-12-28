@@ -1848,147 +1848,345 @@ local selectedItem = ITEM_NAMES[1]
 local controls = {}
 local removeHouseArmed = false
 
--- The native hub's own Avatar Library modal lives on its ScreenGui, which stays
--- disabled while this UI is up (see tryBootObdurate). Flip it on just long enough
--- to show the modal, then back off once the player closes it.
---
--- It's a separate script we don't own or ship (Obdurate), so it can only be
--- reskinned from outside, never rewritten: recolor its instances to the hub's
--- own palette (exact-value swaps only, so nothing not already one of its own
--- colors ever changes) and reflow each player row from a tiny 92x114 square
--- with a wide empty gap below it into a big top viewport with the name, tag
--- line and buttons stacked tightly underneath.
--- Color3 values don't compare equal as table keys (Luau keys userdata by
--- identity, not value), so the map is keyed by a rounded "r,g,b" string instead.
-local function colorKey(c)
-	return math.floor(c.R * 255 + 0.5) .. "," .. math.floor(c.G * 255 + 0.5) .. "," .. math.floor(c.B * 255 + 0.5)
-end
-local AVATAR_COLOR_MAP = {
-	[colorKey(Color3.fromRGB(14, 14, 15))] = T.Main,
-	[colorKey(Color3.fromRGB(17, 18, 20))] = T.App,
-	[colorKey(Color3.fromRGB(20, 21, 23))] = T.Card,
-	[colorKey(Color3.fromRGB(28, 30, 33))] = T.Card2,
-	[colorKey(Color3.fromRGB(158, 190, 204))] = T.Accent,
-	[colorKey(Color3.fromRGB(211, 222, 225))] = T.Glow,
-	[colorKey(Color3.fromRGB(205, 211, 214))] = T.Text,
-	[colorKey(Color3.fromRGB(126, 133, 139))] = T.Sub,
-	[colorKey(Color3.fromRGB(190, 103, 111))] = T.Danger,
-	[colorKey(Color3.fromRGB(43, 46, 50))] = T.Border,
-	[colorKey(Color3.fromRGB(10, 12, 14))] = T.Ink,
-}
-
-local function retintAvatarModal(root)
-	for _, d in ipairs(root:GetDescendants()) do
-		pcall(function()
-			if d:IsA("GuiObject") and d.BackgroundTransparency < 1 then
-				local mapped = AVATAR_COLOR_MAP[colorKey(d.BackgroundColor3)]
-				if mapped then
-					d.BackgroundColor3 = mapped
-				end
-			end
-			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
-				local mapped = AVATAR_COLOR_MAP[colorKey(d.TextColor3)]
-				if mapped then
-					d.TextColor3 = mapped
-				end
-			end
-			if d:IsA("UIStroke") then
-				local mapped = AVATAR_COLOR_MAP[colorKey(d.Color)]
-				if mapped then
-					d.Color = mapped
-				end
-			end
-		end)
-	end
-end
-
-local AVATAR_CARD_H = 192
-local function reflowAvatarPlayerCard(card)
-	if card:GetAttribute("Sl4shReflowed") then
-		return
-	end
-	local viewport = card:FindFirstChild("Preview")
-	if not viewport then
-		return
-	end
-	local nameLbl = card:FindFirstChild("DisplayName")
-	local userLbl = card:FindFirstChild("UserName")
-	local metaLbl = card:FindFirstChild("Meta")
-	local applyBtn = card:FindFirstChild("ApplyBtn")
-	local saveBtn = card:FindFirstChild("SaveBtn")
-	viewport.Position = UDim2.fromOffset(8, 8)
-	viewport.Size = UDim2.new(1, -16, 0, 100)
-	if nameLbl then
-		nameLbl.Position = UDim2.fromOffset(8, 112)
-		nameLbl.Size = UDim2.new(1, -16, 0, 16)
-	end
-	if userLbl then
-		userLbl.Position = UDim2.fromOffset(8, 128)
-		userLbl.Size = UDim2.new(1, -16, 0, 12)
-	end
-	if metaLbl then
-		metaLbl.Position = UDim2.fromOffset(8, 142)
-		metaLbl.Size = UDim2.new(1, -16, 0, 14)
-	end
-	if applyBtn and saveBtn then
-		applyBtn.Position = UDim2.fromOffset(8, 160)
-		applyBtn.Size = UDim2.new(0.5, -12, 0, 24)
-		saveBtn.Position = UDim2.new(0.5, 4, 0, 160)
-		saveBtn.Size = UDim2.new(0.5, -12, 0, 24)
-	elseif saveBtn then
-		saveBtn.Position = UDim2.fromOffset(8, 160)
-		saveBtn.Size = UDim2.new(1, -16, 0, 24)
-	end
-	card:SetAttribute("Sl4shReflowed", true)
-end
-
-local function restyleAvatarLibraryOnce(modal)
-	retintAvatarModal(modal)
-	local scroll = modal:FindFirstChild("PlayersScroll")
-	if not scroll then
-		return
-	end
-	local grid = scroll:FindFirstChildOfClass("UIGridLayout")
-	if grid then
-		pcall(function()
-			grid.CellSize = UDim2.new(grid.CellSize.X.Scale, grid.CellSize.X.Offset, 0, AVATAR_CARD_H)
-		end)
-	end
-	for _, card in ipairs(scroll:GetChildren()) do
-		if card:IsA("Frame") and string.match(card.Name, "^Avatar_") then
-			pcall(reflowAvatarPlayerCard, card)
+-- Avatar Library: built entirely in the hub's own style instead of reskinning
+-- Obdurate's native modal (that never looked right - different fonts, spacing
+-- and component shapes under a color patch still reads as a foreign window).
+-- Only the underlying data functions (copyAvatar, selectPlayer, the saved-file
+-- list) come from Obdurate; every instance on screen here is the hub's own.
+local function stripCharacterForPreview(clone)
+	local remove = {}
+	for _, d in ipairs(clone:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanQuery = false
+			d.CanTouch = false
+		elseif d:IsA("LuaSourceContainer") or d:IsA("Tool") or d:IsA("ForceField") or d:IsA("Humanoid") then
+			table.insert(remove, d)
 		end
 	end
+	for _, d in ipairs(remove) do
+		pcall(function() d:Destroy() end)
+	end
 end
 
-local lastAvatarRebuildAt = 0
-local function openAvatarLibrary()
-	api.openAvatarModal()
-	if not nativeGui then
-		return
+local function makeAvatarViewport(parent, character)
+	local viewport = make("ViewportFrame", {
+		Name = "Preview", BackgroundColor3 = T.Main, BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 120),
+		Ambient = Color3.fromRGB(150, 154, 164), LightColor = Color3.new(1, 1, 1),
+		LightDirection = Vector3.new(-0.45, -1, -0.65),
+	}, parent)
+	corner(viewport, R_SMALL)
+	stroke(viewport)
+	if not character then
+		return viewport
 	end
-	nativeGui.Enabled = true
+	local ok, clone = pcall(function() return character:Clone() end)
+	if not ok or not clone then
+		return viewport
+	end
+	stripCharacterForPreview(clone)
+	local world = make("WorldModel", {}, viewport)
+	clone.Parent = world
+	pcall(function() clone:PivotTo(CFrame.new(0, 0, 0)) end)
+	local boxCenter, boxSize = Vector3.new(0, 0, 0), Vector3.new(4, 5.5, 2)
+	local okBox, cf, size = pcall(function() return clone:GetBoundingBox() end)
+	if okBox and cf and size then
+		boxCenter, boxSize = cf.Position, size
+	end
+	local fov = 32
+	local halfV = math.tan(math.rad(fov * 0.5))
+	local halfH = math.max(boxSize.Y * 0.5, 0.8)
+	local halfW = math.max(boxSize.X * 0.5, boxSize.Z * 0.5, 0.6)
+	local dist = math.clamp(math.max(halfH / halfV, halfW / halfV) * 1.2, 5, 60)
+	local cam = make("Camera", { FieldOfView = fov }, viewport)
+	local lookTarget = boxCenter + Vector3.new(0, boxSize.Y * 0.02, 0)
+	local dir = Vector3.new(0.42, 0.1, 1).Unit
+	cam.CFrame = CFrame.lookAt(lookTarget + dir * dist, lookTarget)
+	viewport.CurrentCamera = cam
+	local spin = math.pi + 0.3
+	pcall(function() clone:PivotTo(CFrame.new(0, 0, 0) * CFrame.Angles(0, spin, 0)) end)
 	task.spawn(function()
-		while true do
-			local state = api.getAvatarModalState and api.getAvatarModalState()
-			if not state or not state.visible then
-				break
-			end
-			local modal = nativeGui:FindFirstChild("AvatarModal", true)
-			if modal then
-				pcall(restyleAvatarLibraryOnce, modal)
-			end
-			-- A player whose character hadn't loaded yet when a row was built
-			-- stays blank forever otherwise - rebuild once in a while so late
-			-- joiners and fresh respawns end up with a live preview too.
-			if state.tab == "players" and state.playerRows > 0 and state.previews < state.playerRows
-				and os.clock() - lastAvatarRebuildAt > 2 then
-				lastAvatarRebuildAt = os.clock()
-				api.openAvatarModal("players")
-			end
-			task.wait(0.3)
+		while viewport.Parent do
+			spin += 0.015
+			pcall(function() clone:PivotTo(CFrame.new(0, 0, 0) * CFrame.Angles(0, spin, 0)) end)
+			task.wait(0.03)
 		end
-		nativeGui.Enabled = false
+	end)
+	return viewport
+end
+
+local avatarLibraryOpen = false
+local function openAvatarLibrary()
+	if avatarLibraryOpen then
+		return
+	end
+	avatarLibraryOpen = true
+	setOpen(false)
+
+	local libGui = make("ScreenGui", {
+		Name = "AvatarLibraryUI", ResetOnSpawn = false, IgnoreGuiInset = true,
+		DisplayOrder = 61, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, playerGui)
+	local dim = make("TextButton", {
+		Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.45, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+	}, libGui)
+
+	local modal = make("Frame", {
+		Name = "Modal", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(640, 480), BackgroundColor3 = T.App, BorderSizePixel = 0, ClipsDescendants = true,
+	}, libGui)
+	corner(modal, R_HUB)
+	stroke(modal)
+	layer(modal, T.App, T.AppBand, 0.3)
+
+	local header = make("Frame", {
+		Name = "Header", Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = T.Card, BorderSizePixel = 0,
+	}, modal)
+	corner(header, R_HUB)
+	layer(header, T.Card, T.CardBand, 0.5)
+	make("TextLabel", {
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 9), Size = UDim2.new(1, -130, 0, 20),
+		Text = "AVATAR LIBRARY", Font = T.FontBold, TextSize = 15, TextColor3 = T.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, header)
+	make("TextLabel", {
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 30), Size = UDim2.new(1, -130, 0, 16),
+		Text = "Server playerlari - saqlangan fayllar", Font = T.Font, TextSize = 11, TextColor3 = T.Sub,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, header)
+
+	local function closeLibrary()
+		if not avatarLibraryOpen then
+			return
+		end
+		avatarLibraryOpen = false
+		libGui:Destroy()
+		setOpen(true)
+	end
+
+	local closeBtn = make("TextButton", {
+		Name = "Close", Text = "X", Font = T.FontBold, TextSize = 13, TextColor3 = T.Text, AutoButtonColor = false,
+		BorderSizePixel = 0, Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, -44, 0, 12),
+	}, header)
+	glassButton(closeBtn, T.Button, T.ButtonBand, 0.9, R_SMALL)
+	juice(closeBtn, 0.9)
+	closeBtn.Activated:Connect(closeLibrary)
+	dim.Activated:Connect(closeLibrary)
+
+	local tabRow = make("Frame", {
+		Name = "Tabs", BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 64), Size = UDim2.new(1, -40, 0, 30),
+	}, modal)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, tabRow)
+
+	local function makeTabButton(text)
+		local b = make("TextButton", {
+			Text = text, Font = T.FontBold, TextSize = 11, TextColor3 = T.Sub, AutoButtonColor = false,
+			BorderSizePixel = 0, Size = UDim2.fromOffset(140, 30),
+		}, tabRow)
+		local lbl = glassButton(b, T.Button, T.ButtonBand, 0.9, R_SMALL)
+		juice(b, 0.95)
+		return b, lbl
+	end
+	local playersTabBtn, playersTabLbl = makeTabButton("SERVER PLAYERS")
+	local savedTabBtn, savedTabLbl = makeTabButton("SAVED FILES")
+
+	local playersScroll = make("ScrollingFrame", {
+		Name = "PlayersScroll", BackgroundTransparency = 1, BorderSizePixel = 0,
+		Position = UDim2.fromOffset(20, 104), Size = UDim2.new(1, -40, 1, -124),
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 4, ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, modal)
+	make("UIGridLayout", {
+		CellSize = UDim2.new(0.5, -6, 0, 212), CellPadding = UDim2.new(0, 12, 0, 12),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, playersScroll)
+
+	local savedScroll = make("ScrollingFrame", {
+		Name = "SavedScroll", BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
+		Position = UDim2.fromOffset(20, 104), Size = UDim2.new(1, -40, 1, -124),
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 4, ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, modal)
+	make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, savedScroll)
+
+	local function buildPlayerRows()
+		for _, c in ipairs(playersScroll:GetChildren()) do
+			if c:IsA("GuiObject") then
+				c:Destroy()
+			end
+		end
+		local list = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			table.insert(list, p)
+		end
+		table.sort(list, function(a, b)
+			if a == player then return true end
+			if b == player then return false end
+			return string.lower(a.DisplayName or a.Name) < string.lower(b.DisplayName or b.Name)
+		end)
+		for i, other in ipairs(list) do
+			local isSelf = other == player
+			local card = make("Frame", {
+				Name = "Avatar_" .. other.Name, BackgroundColor3 = T.Card2, BorderSizePixel = 0, LayoutOrder = i,
+			}, playersScroll)
+			corner(card, R_SMALL)
+			stroke(card)
+			layer(card, T.Card2, T.Card2Band, 0.7)
+			makeAvatarViewport(card, other.Character)
+			make("TextLabel", {
+				BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 128), Size = UDim2.new(1, -16, 0, 16),
+				Text = other.DisplayName or other.Name, Font = T.FontBold, TextSize = 13, TextColor3 = T.Text,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+			}, card)
+			make("TextLabel", {
+				BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 144), Size = UDim2.new(1, -16, 0, 12),
+				Text = (isSelf and "SIZ  -  " or "") .. "@" .. other.Name, Font = T.Font, TextSize = 10, TextColor3 = T.Sub,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+			}, card)
+			if isSelf then
+				local saveBtn = make("TextButton", {
+					Text = "SAVE TO FILE", Font = T.FontBold, TextSize = 11, TextColor3 = T.Text, AutoButtonColor = false,
+					BorderSizePixel = 0, Position = UDim2.fromOffset(8, 176), Size = UDim2.new(1, -16, 0, 28),
+				}, card)
+				glassButton(saveBtn, T.Button, T.ButtonBand, 0.9, R_SMALL)
+				juice(saveBtn, 0.96)
+				saveBtn.Activated:Connect(function()
+					task.spawn(function()
+						local ok = pcall(api.saveAvatarFile, other)
+						notify("Avatar", ok and "Saqlandi" or "Saqlanmadi")
+					end)
+				end)
+			else
+				local applyBtn = make("TextButton", {
+					Text = "COPY AVATAR", Font = T.FontBold, TextSize = 11, TextColor3 = T.Ink, AutoButtonColor = false,
+					BorderSizePixel = 0, Position = UDim2.fromOffset(8, 176), Size = UDim2.new(1, -16, 0, 28),
+				}, card)
+				glassButton(applyBtn, T.Accent, T.Accent2, 0.95, R_SMALL)
+				juice(applyBtn, 0.96)
+				applyBtn.Activated:Connect(function()
+					task.spawn(function()
+						-- Select, then copy, in one click: picking from a separate
+						-- dropdown first and coming back here was the whole reason
+						-- Copy Avatar looked broken - it copied whoever was selected
+						-- first, not whoever was clicked last.
+						api.clearSelectedPlayers()
+						api.selectPlayer(other, true)
+						stats.totalAvatarsCopied += 1
+						local ok = api.copyAvatar()
+						notify("Copy Avatar", ok and ("Qo'llandi: @" .. other.Name)
+							or "Bajarilmadi - player hozir o'yinda ekanini tekshiring")
+						if ok then
+							task.delay(1, refreshAvatarViewport)
+						end
+					end)
+				end)
+			end
+		end
+	end
+
+	local function buildSavedRows()
+		for _, c in ipairs(savedScroll:GetChildren()) do
+			if c:IsA("GuiObject") then
+				c:Destroy()
+			end
+		end
+		local ok, files = pcall(api.listAvatarFiles)
+		files = (ok and type(files) == "table") and files or {}
+		if #files == 0 then
+			make("TextLabel", {
+				BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40), Text = "Saqlangan avatar yo'q",
+				Font = T.Font, TextSize = 12, TextColor3 = T.Sub,
+			}, savedScroll)
+			return
+		end
+		for i, path in ipairs(files) do
+			local name = string.match(path, "([^/\\]+)$") or path
+			local row = make("Frame", {
+				Name = "Saved_" .. i, BackgroundColor3 = T.Card2, BorderSizePixel = 0,
+				Size = UDim2.new(1, 0, 0, 56), LayoutOrder = i,
+			}, savedScroll)
+			corner(row, R_SMALL)
+			stroke(row)
+			layer(row, T.Card2, T.Card2Band, 0.7)
+			make("TextLabel", {
+				BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -170, 0, 16),
+				Text = name, Font = T.FontBold, TextSize = 12, TextColor3 = T.Text,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+			}, row)
+			local loadBtn = make("TextButton", {
+				Text = "LOAD", Font = T.FontBold, TextSize = 11, TextColor3 = T.Ink, AutoButtonColor = false,
+				BorderSizePixel = 0, Position = UDim2.new(1, -156, 0, 14), Size = UDim2.fromOffset(72, 28),
+			}, row)
+			glassButton(loadBtn, T.Accent, T.Accent2, 0.95, R_SMALL)
+			juice(loadBtn, 0.96)
+			loadBtn.Activated:Connect(function()
+				task.spawn(function()
+					local okLoad = pcall(api.loadAvatarFile, path)
+					notify("Avatar", okLoad and "Yuklandi" or "Yuklanmadi")
+					if okLoad then
+						task.delay(0.5, refreshAvatarViewport)
+					end
+				end)
+			end)
+			local deleteArmed = false
+			local deleteBtn = make("TextButton", {
+				Text = "DELETE", Font = T.FontBold, TextSize = 11, TextColor3 = T.Text, AutoButtonColor = false,
+				BorderSizePixel = 0, Position = UDim2.new(1, -78, 0, 14), Size = UDim2.fromOffset(72, 28),
+			}, row)
+			local deleteLbl = glassButton(deleteBtn, T.Danger, T.DangerBand, 0.9, R_SMALL)
+			juice(deleteBtn, 0.96)
+			deleteBtn.Activated:Connect(function()
+				if not deleteArmed then
+					deleteArmed = true
+					deleteLbl.Text = "SURE?"
+					task.delay(2.5, function()
+						deleteArmed = false
+						if deleteLbl.Parent then
+							deleteLbl.Text = "DELETE"
+						end
+					end)
+					return
+				end
+				deleteArmed = false
+				local okDelete = pcall(delfile, path)
+				notify("Avatar", okDelete and "O'chirildi" or "O'chirilmadi")
+				buildSavedRows()
+			end)
+		end
+	end
+
+	local function setLibTab(tab)
+		local playersActive = tab ~= "saved"
+		playersScroll.Visible = playersActive
+		savedScroll.Visible = not playersActive
+		playersTabLbl.TextColor3 = playersActive and T.Accent or T.Sub
+		savedTabLbl.TextColor3 = (not playersActive) and T.Accent or T.Sub
+		if playersActive then
+			buildPlayerRows()
+		else
+			buildSavedRows()
+		end
+	end
+	playersTabBtn.Activated:Connect(function() setLibTab("players") end)
+	savedTabBtn.Activated:Connect(function() setLibTab("saved") end)
+	setLibTab("players")
+
+	-- Late joiners and fresh respawns pick up a live preview without a manual
+	-- refresh, same as the rest of the hub.
+	task.spawn(function()
+		while avatarLibraryOpen and libGui.Parent do
+			task.wait(3)
+			if avatarLibraryOpen and playersScroll.Visible then
+				local pos = playersScroll.CanvasPosition
+				buildPlayerRows()
+				playersScroll.CanvasPosition = pos
+			end
+		end
 	end)
 end
 
