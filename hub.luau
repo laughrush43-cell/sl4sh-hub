@@ -1764,6 +1764,9 @@ local function startPlotBrowser()
 		index = ((i - 1) % #names) + 1
 		local plotName = names[index]
 		nameLbl.Text = plotName .. "  (" .. index .. "/" .. #names .. ")"
+		-- Refresh the plot list every time the player actually looks at one,
+		-- instead of making them press a separate "Refresh Plots" button.
+		pcall(api.refreshHouse)
 		local model = workspace:FindFirstChild("HousePlots")
 		model = model and model:FindFirstChild(plotName)
 		if not model then
@@ -1843,6 +1846,7 @@ local hubKey = Enum.KeyCode.RightShift
 local playerOptionList = otherPlayerOptions()
 local selectedItem = ITEM_NAMES[1]
 local controls = {}
+local removeHouseArmed = false
 
 -- The native hub's own Avatar Library modal lives on its ScreenGui, which stays
 -- disabled while this UI is up (see tryBootObdurate). Flip it on just long enough
@@ -2013,7 +2017,7 @@ local TABS = {
 			end },
 			{ "slider", "Walk Speed", 16, 250, 16, 1, "", function(v) api.setWalkSpeed(v) end },
 			{ "slider", "Fly Speed", 16, 350, 16, 1, "", function(v) api.setFlySpeed(v) end },
-			{ "toggle", "Velocity Mode", true, function(v) api.setSpeedMode(v and "velocity" or "walkspeed") end },
+			{ "toggle", "Velocity Mode", false, function(v) api.setSpeedMode(v and "velocity" or "walkspeed") end },
 			{ "dropdown", "Select Player", otherPlayerOptions, playerOptionList[1], function(v)
 				-- api.selectPlayer toggles membership in a multi-select list; called
 				-- bare a second time on the same name it would deselect them instead
@@ -2050,12 +2054,28 @@ local TABS = {
 			{ "dropdown", "House Type", { "House1", "House2", "VIPHouse" }, "House1", function(v) api.setHouseType(v) end },
 			{ "button", "Browse Plots", function() startPlotBrowser() end },
 			{ "button", "Teleport Home", function() api.teleportToHouse() end },
-			{ "button", "Refresh Plots", function() api.refreshHouse() end },
 		} },
 		{ title = "Door & Access", sub = "", items = {
 			{ "button", "Toggle Door", function() api.toggleDoor() end },
-			{ "button", "Remove House", function() api.removeHouseAsk() end },
-			{ "button", "Refresh VIP", function() api.refreshVip() end },
+			{ "dangerButton", "Remove House", function()
+				-- api.removeHouseAsk() shows Obdurate's own confirm dialog, which is
+				-- parented to its main window - permanently hidden here, since this
+				-- hub keeps that window off and shows its own UI instead. Worse, once
+				-- shown it leaves Obdurate's modalOpen flag stuck true, silently
+				-- breaking every later confirm too. Confirm here instead and call the
+				-- underlying action (api.removeHouse) directly.
+				if removeHouseArmed then
+					removeHouseArmed = false
+					task.spawn(function()
+						local ok = api.removeHouse()
+						notify("Remove House", ok and "House removed" or "Failed - see log")
+					end)
+				else
+					removeHouseArmed = true
+					notify("Remove House", "Tap again within 3s to confirm")
+					task.delay(3, function() removeHouseArmed = false end)
+				end
+			end },
 		} },
 	} },
 	{ name = "Cars", cards = {
@@ -2082,7 +2102,6 @@ local TABS = {
 					return true
 				end
 			end },
-			{ "button", "Refresh Cars", function() api.refreshCars() end },
 		} },
 		{ title = "Tuning", sub = "Multipliers (1x = stock)", items = {
 			{ "toggle", "Speed Boost", false, function(v) api.setSpeedBoost(v) end },
@@ -3691,3 +3710,9 @@ Players.PlayerRemoving:Connect(function()
 		end)
 	end
 end)
+
+-- sl4sh: VIP status used to need a separate "Refresh VIP" button press before
+-- the House Type dropdown would offer VIPHouse. The server sets these as plain
+-- attributes on the player, so just watch them instead.
+player:GetAttributeChangedSignal("UHGift_VIP"):Connect(function() pcall(api.refreshVip) end)
+player:GetAttributeChangedSignal("HasVIPNameTag"):Connect(function() pcall(api.refreshVip) end)
