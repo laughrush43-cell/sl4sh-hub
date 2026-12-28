@@ -1847,6 +1847,117 @@ local controls = {}
 -- The native hub's own Avatar Library modal lives on its ScreenGui, which stays
 -- disabled while this UI is up (see tryBootObdurate). Flip it on just long enough
 -- to show the modal, then back off once the player closes it.
+--
+-- It's a separate script we don't own or ship (Obdurate), so it can only be
+-- reskinned from outside, never rewritten: recolor its instances to the hub's
+-- own palette (exact-value swaps only, so nothing not already one of its own
+-- colors ever changes) and reflow each player row from a tiny 92x114 square
+-- with a wide empty gap below it into a big top viewport with the name, tag
+-- line and buttons stacked tightly underneath.
+-- Color3 values don't compare equal as table keys (Luau keys userdata by
+-- identity, not value), so the map is keyed by a rounded "r,g,b" string instead.
+local function colorKey(c)
+	return math.floor(c.R * 255 + 0.5) .. "," .. math.floor(c.G * 255 + 0.5) .. "," .. math.floor(c.B * 255 + 0.5)
+end
+local AVATAR_COLOR_MAP = {
+	[colorKey(Color3.fromRGB(14, 14, 15))] = T.Main,
+	[colorKey(Color3.fromRGB(17, 18, 20))] = T.App,
+	[colorKey(Color3.fromRGB(20, 21, 23))] = T.Card,
+	[colorKey(Color3.fromRGB(28, 30, 33))] = T.Card2,
+	[colorKey(Color3.fromRGB(158, 190, 204))] = T.Accent,
+	[colorKey(Color3.fromRGB(211, 222, 225))] = T.Glow,
+	[colorKey(Color3.fromRGB(205, 211, 214))] = T.Text,
+	[colorKey(Color3.fromRGB(126, 133, 139))] = T.Sub,
+	[colorKey(Color3.fromRGB(190, 103, 111))] = T.Danger,
+	[colorKey(Color3.fromRGB(43, 46, 50))] = T.Border,
+	[colorKey(Color3.fromRGB(10, 12, 14))] = T.Ink,
+}
+
+local function retintAvatarModal(root)
+	for _, d in ipairs(root:GetDescendants()) do
+		pcall(function()
+			if d:IsA("GuiObject") and d.BackgroundTransparency < 1 then
+				local mapped = AVATAR_COLOR_MAP[colorKey(d.BackgroundColor3)]
+				if mapped then
+					d.BackgroundColor3 = mapped
+				end
+			end
+			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+				local mapped = AVATAR_COLOR_MAP[colorKey(d.TextColor3)]
+				if mapped then
+					d.TextColor3 = mapped
+				end
+			end
+			if d:IsA("UIStroke") then
+				local mapped = AVATAR_COLOR_MAP[colorKey(d.Color)]
+				if mapped then
+					d.Color = mapped
+				end
+			end
+		end)
+	end
+end
+
+local AVATAR_CARD_H = 192
+local function reflowAvatarPlayerCard(card)
+	if card:GetAttribute("Sl4shReflowed") then
+		return
+	end
+	local viewport = card:FindFirstChild("Preview")
+	if not viewport then
+		return
+	end
+	local nameLbl = card:FindFirstChild("DisplayName")
+	local userLbl = card:FindFirstChild("UserName")
+	local metaLbl = card:FindFirstChild("Meta")
+	local applyBtn = card:FindFirstChild("ApplyBtn")
+	local saveBtn = card:FindFirstChild("SaveBtn")
+	viewport.Position = UDim2.fromOffset(8, 8)
+	viewport.Size = UDim2.new(1, -16, 0, 100)
+	if nameLbl then
+		nameLbl.Position = UDim2.fromOffset(8, 112)
+		nameLbl.Size = UDim2.new(1, -16, 0, 16)
+	end
+	if userLbl then
+		userLbl.Position = UDim2.fromOffset(8, 128)
+		userLbl.Size = UDim2.new(1, -16, 0, 12)
+	end
+	if metaLbl then
+		metaLbl.Position = UDim2.fromOffset(8, 142)
+		metaLbl.Size = UDim2.new(1, -16, 0, 14)
+	end
+	if applyBtn and saveBtn then
+		applyBtn.Position = UDim2.fromOffset(8, 160)
+		applyBtn.Size = UDim2.new(0.5, -12, 0, 24)
+		saveBtn.Position = UDim2.new(0.5, 4, 0, 160)
+		saveBtn.Size = UDim2.new(0.5, -12, 0, 24)
+	elseif saveBtn then
+		saveBtn.Position = UDim2.fromOffset(8, 160)
+		saveBtn.Size = UDim2.new(1, -16, 0, 24)
+	end
+	card:SetAttribute("Sl4shReflowed", true)
+end
+
+local function restyleAvatarLibraryOnce(modal)
+	retintAvatarModal(modal)
+	local scroll = modal:FindFirstChild("PlayersScroll")
+	if not scroll then
+		return
+	end
+	local grid = scroll:FindFirstChildOfClass("UIGridLayout")
+	if grid then
+		pcall(function()
+			grid.CellSize = UDim2.new(grid.CellSize.X.Scale, grid.CellSize.X.Offset, 0, AVATAR_CARD_H)
+		end)
+	end
+	for _, card in ipairs(scroll:GetChildren()) do
+		if card:IsA("Frame") and string.match(card.Name, "^Avatar_") then
+			pcall(reflowAvatarPlayerCard, card)
+		end
+	end
+end
+
+local lastAvatarRebuildAt = 0
 local function openAvatarLibrary()
 	api.openAvatarModal()
 	if not nativeGui then
@@ -1859,7 +1970,19 @@ local function openAvatarLibrary()
 			if not state or not state.visible then
 				break
 			end
-			task.wait(0.25)
+			local modal = nativeGui:FindFirstChild("AvatarModal", true)
+			if modal then
+				pcall(restyleAvatarLibraryOnce, modal)
+			end
+			-- A player whose character hadn't loaded yet when a row was built
+			-- stays blank forever otherwise - rebuild once in a while so late
+			-- joiners and fresh respawns end up with a live preview too.
+			if state.tab == "players" and state.playerRows > 0 and state.previews < state.playerRows
+				and os.clock() - lastAvatarRebuildAt > 2 then
+				lastAvatarRebuildAt = os.clock()
+				api.openAvatarModal("players")
+			end
+			task.wait(0.3)
 		end
 		nativeGui.Enabled = false
 	end)
@@ -1892,9 +2015,14 @@ local TABS = {
 			{ "slider", "Fly Speed", 16, 350, 16, 1, "", function(v) api.setFlySpeed(v) end },
 			{ "toggle", "Velocity Mode", true, function(v) api.setSpeedMode(v and "velocity" or "walkspeed") end },
 			{ "dropdown", "Select Player", otherPlayerOptions, playerOptionList[1], function(v)
+				-- api.selectPlayer toggles membership in a multi-select list; called
+				-- bare a second time on the same name it would deselect them instead
+				-- of keeping them picked. This dropdown means "pick exactly one", so
+				-- clear the old pick first and select the new one explicitly.
 				local target = Players:FindFirstChild(v)
 				if target then
-					api.selectPlayer(target)
+					api.clearSelectedPlayers()
+					api.selectPlayer(target, true)
 				end
 			end },
 			{ "button", "Clear Selection", function() api.clearSelectedPlayers() end },
