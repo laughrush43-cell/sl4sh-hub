@@ -851,34 +851,8 @@ function C.Dropdown(parent, label, options, default, onChange)
 
 	local optionTexts, optionDots = {}, {}
 	local open = false
-	local function setOpen(v)
-		open = v
-		tween(arrow, { Rotation = v and 180 or 0 }, 0.25)
-		if v then
-			list.Visible = true
-			list.Size = UDim2.new(1, 0, 0, 0)
-			list.BackgroundTransparency = 1
-			-- One tween per object: a second tween on the list would cancel the size growth.
-			tween(list, { Size = UDim2.new(1, 0, 0, fullH), BackgroundTransparency = 0 }, 0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-			for i, b in ipairs(optionTexts) do
-				b.TextTransparency = 1
-				task.delay(0.05 + (i - 1) * 0.03, function()
-					if open then
-						tween(b, { TextTransparency = 0 }, 0.2)
-					end
-				end)
-			end
-		else
-			local t = tween(list, { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1 }, 0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-			t.Completed:Connect(function(state)
-				if not open and state == Enum.PlaybackState.Completed then
-					list.Visible = false
-				end
-			end)
-		end
-	end
-
-	for i, opt in ipairs(options) do
+	local setOpen
+	local function addOption(i, opt)
 		local b = make("TextButton", {
 			Name = "Option" .. i, Text = opt, Font = T.Font, TextSize = 13, TextColor3 = T.Text,
 			TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false,
@@ -908,6 +882,36 @@ function C.Dropdown(parent, label, options, default, onChange)
 			end
 		end)
 	end
+	function setOpen(v)
+		open = v
+		tween(arrow, { Rotation = v and 180 or 0 }, 0.25)
+		if v then
+			list.Visible = true
+			list.Size = UDim2.new(1, 0, 0, 0)
+			list.BackgroundTransparency = 1
+			-- One tween per object: a second tween on the list would cancel the size growth.
+			tween(list, { Size = UDim2.new(1, 0, 0, fullH), BackgroundTransparency = 0 }, 0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			for i, b in ipairs(optionTexts) do
+				b.TextTransparency = 1
+				task.delay(0.05 + (i - 1) * 0.03, function()
+					if open then
+						tween(b, { TextTransparency = 0 }, 0.2)
+					end
+				end)
+			end
+		else
+			local t = tween(list, { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1 }, 0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			t.Completed:Connect(function(state)
+				if not open and state == Enum.PlaybackState.Completed then
+					list.Visible = false
+				end
+			end)
+		end
+	end
+
+	for i, opt in ipairs(options) do
+		addOption(i, opt)
+	end
 	chip.Activated:Connect(function() setOpen(not open) end)
 	rowFx[holder.Parent] = {
 		-- A list left open on another tab is closed before the box is shown again.
@@ -932,6 +936,29 @@ function C.Dropdown(parent, label, options, default, onChange)
 			end
 			if onChange then
 				onChange(opt)
+			end
+		end,
+		-- Rebuilds the option list in place (e.g. the live player list), keeping
+		-- the current pick selected if it's still one of the new options, and
+		-- never firing onChange - this just reflects reality, it isn't a pick.
+		Refresh = function(newOptions)
+			if #newOptions < 3 then
+				return
+			end
+			local keepText = options[index]
+			options = newOptions
+			for _, b in ipairs(optionTexts) do
+				b:Destroy()
+			end
+			optionTexts, optionDots = {}, {}
+			fullH = #options * OPTION_H + LIST_PAD * 2
+			index = table.find(options, keepText) or 1
+			chipLbl.Text = options[index]
+			for i, opt in ipairs(options) do
+				addOption(i, opt)
+			end
+			if open then
+				list.Size = UDim2.new(1, 0, 0, fullH)
 			end
 		end,
 	}
@@ -1864,7 +1891,7 @@ local TABS = {
 			{ "slider", "Walk Speed", 16, 250, 16, 1, "", function(v) api.setWalkSpeed(v) end },
 			{ "slider", "Fly Speed", 16, 350, 16, 1, "", function(v) api.setFlySpeed(v) end },
 			{ "toggle", "Velocity Mode", true, function(v) api.setSpeedMode(v and "velocity" or "walkspeed") end },
-			{ "dropdown", "Select Player", playerOptionList, playerOptionList[1], function(v)
+			{ "dropdown", "Select Player", otherPlayerOptions, playerOptionList[1], function(v)
 				local target = Players:FindFirstChild(v)
 				if target then
 					api.selectPlayer(target)
@@ -1999,7 +2026,11 @@ local function buildItem(body, item)
 		api = C.Slider(body, label, item[3], item[4], item[5], item[6], item[7], item[8])
 	elseif kind == "dropdown" then
 		default, callback = item[4], item[5]
-		api = C.Dropdown(body, label, item[3], item[4], item[5])
+		-- item[3] may be a function instead of a fixed list, for options (like the
+		-- player roster) that need to be read fresh the moment this card is first
+		-- opened, not frozen at hub boot.
+		local opts = type(item[3]) == "function" and item[3]() or item[3]
+		api = C.Dropdown(body, label, opts, item[4], item[5])
 	elseif kind == "keybind" then
 		C.Keybind(body, label, item[3] or "None", item[4])
 	elseif kind == "textbox" then
@@ -3511,5 +3542,24 @@ task.spawn(function()
 				noclipCtrl.api.Set(v, true)
 			end
 		end
+	end
+end)
+
+-- sl4sh: "Select Player" used to be built once, at boot, from whoever was in the
+-- server at that moment - so anyone who joined later never showed up, and players
+-- who left stayed listed. Keep it live: refresh it whenever the roster changes,
+-- but only once the Player tab's card has actually been opened (dropdown exists).
+Players.PlayerAdded:Connect(function()
+	local playerCtrl = controls["Select Player"]
+	if playerCtrl then
+		playerCtrl.api.Refresh(otherPlayerOptions())
+	end
+end)
+Players.PlayerRemoving:Connect(function()
+	local playerCtrl = controls["Select Player"]
+	if playerCtrl then
+		task.defer(function()
+			playerCtrl.api.Refresh(otherPlayerOptions())
+		end)
 	end
 end)
