@@ -1944,6 +1944,45 @@ corner(card, UDim.new(0, 16))
 stroke(card)
 layer(card, T.Card, T.CardBand)
 
+-- Small winter touches matching hub.luau's own festive look: a frosted snow
+-- cap along the top edge and a string of colored bulbs just above it. A
+-- lighter, self-contained version of hub.luau's own WINTER EVENT decor -
+-- this screen is on-and-gone too quickly to need snowfall or icicles too.
+local WINTER_SNOW = Color3.fromRGB(244, 250, 255)
+local WINTER_BULBS = {
+	Color3.fromRGB(255, 76, 88), Color3.fromRGB(255, 198, 64), Color3.fromRGB(72, 222, 128),
+	Color3.fromRGB(70, 168, 255), Color3.fromRGB(232, 112, 255),
+}
+local function winterDot(parent, x, y, w, h, c, z)
+	local f = Instance.new("Frame")
+	f.AnchorPoint = Vector2.new(0.5, 0.5)
+	f.Position = UDim2.fromOffset(x, y)
+	f.Size = UDim2.fromOffset(w, h)
+	f.BackgroundColor3 = c
+	f.BorderSizePixel = 0
+	f.ZIndex = z or 6
+	f.Parent = parent
+	local u = Instance.new("UICorner")
+	u.CornerRadius = UDim.new(1, 0)
+	u.Parent = f
+	return f
+end
+do
+	local cardW = 340
+	local snowRng = Random.new(7)
+	local x = 14
+	while x < cardW - 14 do
+		local d = snowRng:NextInteger(14, 22)
+		winterDot(card, x, -2, d * 1.3, d * 0.7, WINTER_SNOW)
+		x += d * 0.55
+	end
+	local lightCount = 9
+	for i = 0, lightCount - 1 do
+		local lx = 20 + (cardW - 40) * (i / (lightCount - 1))
+		winterDot(card, lx, -16, 7, 7, WINTER_BULBS[i % #WINTER_BULBS + 1])
+	end
+end
+
 local logo = Instance.new("Frame")
 logo.AnchorPoint = Vector2.new(0.5, 0)
 logo.Position = UDim2.fromOffset(170, 20)
@@ -1958,14 +1997,16 @@ local logoGrad = Instance.new("UIGradient")
 logoGrad.Rotation = 135
 logoGrad.Color = ColorSequence.new(T.Accent, T.Accent2)
 logoGrad.Parent = logo
-local logoLabel = Instance.new("TextLabel")
-logoLabel.BackgroundTransparency = 1
-logoLabel.Size = UDim2.fromScale(1, 1)
-logoLabel.Text = "S"
-logoLabel.Font = T.FontBold
-logoLabel.TextSize = 20
-logoLabel.TextColor3 = WHITE
-logoLabel.Parent = logo
+-- Same logo image the cutscene uses, not a plain "S" letter.
+local LOADER_LOGO_ICON = "rbxassetid://118210378505307"
+local logoImage = Instance.new("ImageLabel")
+logoImage.BackgroundTransparency = 1
+logoImage.AnchorPoint = Vector2.new(0.5, 0.5)
+logoImage.Position = UDim2.fromScale(0.5, 0.5)
+logoImage.Size = UDim2.new(1, -12, 1, -12)
+logoImage.Image = LOADER_LOGO_ICON
+logoImage.ScaleType = Enum.ScaleType.Fit
+logoImage.Parent = logo
 
 local title = Instance.new("TextLabel")
 title.BackgroundTransparency = 1
@@ -2046,19 +2087,19 @@ end)
 local GET_KEY_URL = "https://loot-link.com/s?nqSqUPsB"
 
 local getKeyBtn = Instance.new("TextButton")
-getKeyBtn.AutoButtonColor = false
-getKeyBtn.BackgroundTransparency = 1
-getKeyBtn.Position = UDim2.fromOffset(16, 230)
-getKeyBtn.Size = UDim2.new(1, -32, 0, 26)
 getKeyBtn.Text = "Kalit yo'qmi? Havolani nusxalash"
-getKeyBtn.Font = T.Font
+getKeyBtn.Font = T.FontBold
 getKeyBtn.TextSize = 13
-getKeyBtn.TextColor3 = T.Accent
+getKeyBtn.TextColor3 = T.Text
+getKeyBtn.BorderSizePixel = 0
+getKeyBtn.Position = UDim2.fromOffset(16, 230)
+getKeyBtn.Size = UDim2.new(1, -32, 0, 34)
 getKeyBtn.Visible = false
 getKeyBtn.Parent = card
+local getKeyLbl = glassButton(getKeyBtn, T.Card2, T.Card2Band, R_SMALL)
 getKeyBtn.MouseButton1Click:Connect(function()
 	local ok = pcall(setclipboard, GET_KEY_URL)
-	getKeyBtn.Text = ok and "Nusxalandi! Brauzerda oching" or GET_KEY_URL
+	getKeyLbl.Text = ok and "Nusxalandi! Brauzerda oching" or GET_KEY_URL
 end)
 
 local validated = false
