@@ -1,49 +1,15 @@
 -- sl4sh loader. This is the only file end users run. It checks the key with
--- our own key-auth backend (Cloudflare Worker), then fetches the real hub
--- (hub.luau) from GitHub and runs it, passing along the proof of a valid key
--- so hub.luau can verify it itself and refuses to run on its own if someone
--- grabs it straight from GitHub.
+-- our own key-auth backend (Cloudflare Worker), then asks that same backend
+-- for the real hub (hub.luau) and runs it. hub.luau is never a public GitHub
+-- file: the backend only hands it out once it has re-checked the key+hwid
+-- itself, the same check /license does, so there is nothing to grab by just
+-- reading the repo - a valid key is required before the source is even sent.
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-
--- Where hub.luau (and anything else in the repo) lives. raw.githubusercontent.com
--- caches the "main" branch URL hard and ignores cache-busting query strings, so a
--- push can take a long time to actually show up there. Instead, ask the GitHub API
--- (which isn't cached the same way) for main's latest commit SHA, then fetch the
--- raw file pinned to that exact SHA - a per-SHA URL is immutable, so caching it is
--- never stale, and it's always the real latest push. The SHA is the same for every
--- file in one run, so it's only looked up once and reused.
-local repoSha
-local function repoSrc(path)
-	if repoSha == nil then
-		local ok, apiResp = pcall(function()
-			return game:HttpGet("https://api.github.com/repos/laughrush43-cell/sl4sh-hub/commits/main")
-		end)
-		if ok then
-			local okDecode, data = pcall(function() return HttpService:JSONDecode(apiResp) end)
-			if okDecode and data and data.sha then
-				repoSha = data.sha
-			end
-		end
-		repoSha = repoSha or false
-	end
-	local url = repoSha
-		and ("https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/" .. repoSha .. "/" .. path)
-		or ("https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/" .. path .. "?v=" .. tostring(os.time()))
-	local okSrc, src = pcall(function() return game:HttpGet(url) end)
-	if okSrc then
-		return src
-	end
-	return nil
-end
-
-local function hubSrc()
-	return repoSrc("hub.luau")
-end
 
 --==================== HACKER CUTSCENE (inlined, one file with loader) ====================
 -- Everything below, down to the matching "end" right before the key-gate UI section,
@@ -1814,7 +1780,8 @@ local function waitAtLeast(seconds, fn)
 	return a, b, c
 end
 
-local AUTH_API = "https://sl4sh-auth.laughrush43.workers.dev/license"
+local AUTH_BASE = "https://sl4sh-auth.laughrush43.workers.dev"
+local AUTH_API = AUTH_BASE .. "/license"
 
 local function checkLicense(key, hwid)
 	local url = AUTH_API .. "?key=" .. HttpService:UrlEncode(key) .. "&hwid=" .. HttpService:UrlEncode(hwid)
@@ -1829,6 +1796,18 @@ local function checkLicense(key, hwid)
 		return false, nil, "Serverdan noto'g'ri javob"
 	end
 	return true, data
+end
+
+-- hub.luau itself, straight from our own backend - it only hands the source
+-- back once it has re-checked this exact key+hwid (the same check /license
+-- just did), so it's never a public file someone can grab without a key.
+local function hubSrc(key, hwid)
+	local url = AUTH_BASE .. "/hub?key=" .. HttpService:UrlEncode(key) .. "&hwid=" .. HttpService:UrlEncode(hwid)
+	local ok, src = pcall(function() return game:HttpGet(url) end)
+	if ok then
+		return src
+	end
+	return nil
 end
 
 --==================== GLASS: matches hub.luau's own tokens/look ====================
@@ -1987,16 +1966,17 @@ local logo = Instance.new("Frame")
 logo.AnchorPoint = Vector2.new(0.5, 0)
 logo.Position = UDim2.fromOffset(170, 20)
 logo.Size = UDim2.fromOffset(40, 40)
-logo.BackgroundColor3 = T.Accent
+logo.BackgroundColor3 = Color3.new(0, 0, 0)
 logo.BorderSizePixel = 0
 logo.Parent = card
 local logoCorner = Instance.new("UICorner")
 logoCorner.CornerRadius = UDim.new(0, 12)
 logoCorner.Parent = logo
-local logoGrad = Instance.new("UIGradient")
-logoGrad.Rotation = 135
-logoGrad.Color = ColorSequence.new(T.Accent, T.Accent2)
-logoGrad.Parent = logo
+local logoStroke = Instance.new("UIStroke")
+logoStroke.Color = Color3.new(0, 0, 0)
+logoStroke.Thickness = 1.5
+logoStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+logoStroke.Parent = logo
 -- Same logo image the cutscene uses, not a plain "S" letter.
 local LOADER_LOGO_ICON = "rbxassetid://118210378505307"
 local logoImage = Instance.new("ImageLabel")
@@ -2210,11 +2190,12 @@ if not diskData.cutsceneSeen[seenKey] then
 	end
 end
 
--- Proof hub.luau re-checks live against the backend before it boots, so pulling
--- hub.luau straight off GitHub and running it without a valid key does nothing.
+-- hub.luau also re-checks this live against the backend itself before it boots,
+-- as a second line of defense - but /hub already refuses to hand out the
+-- source at all without this same key+hwid passing first.
 getgenv().__sl4shAuth = { key = validKey, hwid = validHwid }
 
-local src = hubSrc()
+local src = hubSrc(validKey, validHwid)
 if not src or src == "" then
 	warn("sl4sh loader: hub.luau'ni yuklab bo'lmadi")
 	return
