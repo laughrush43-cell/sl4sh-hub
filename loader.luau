@@ -1,9 +1,6 @@
 -- sl4sh loader. This is the only file end users run. It checks the key with
--- our own key-auth backend (Cloudflare Worker), then asks that same backend
--- for the real hub (hub.luau) and runs it. hub.luau is never a public GitHub
--- file: the backend only hands it out once it has re-checked the key+hwid
--- itself, the same check /license does, so there is nothing to grab by just
--- reading the repo - a valid key is required before the source is even sent.
+-- our own key-auth backend (Cloudflare Worker), then downloads the real hub
+-- (hub.luau) straight from this same GitHub repo and runs it.
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -1798,11 +1795,12 @@ local function checkLicense(key, hwid)
 	return true, data
 end
 
--- hub.luau itself, straight from our own backend - it only hands the source
--- back once it has re-checked this exact key+hwid (the same check /license
--- just did), so it's never a public file someone can grab without a key.
-local function hubSrc(key, hwid)
-	local url = AUTH_BASE .. "/hub?key=" .. HttpService:UrlEncode(key) .. "&hwid=" .. HttpService:UrlEncode(hwid)
+-- hub.luau itself, straight from the GitHub repo - back to this for now
+-- (no backend deploy needed). A cache-busting query param keeps
+-- raw.githubusercontent.com's CDN from serving a stale copy right after a push.
+local HUB_RAW_URL = "https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/hub.luau"
+local function hubSrc()
+	local url = HUB_RAW_URL .. "?t=" .. tostring(os.time())
 	local ok, src = pcall(function() return game:HttpGet(url) end)
 	if ok then
 		return src
@@ -2191,11 +2189,10 @@ if not diskData.cutsceneSeen[seenKey] then
 end
 
 -- hub.luau also re-checks this live against the backend itself before it boots,
--- as a second line of defense - but /hub already refuses to hand out the
--- source at all without this same key+hwid passing first.
+-- as a second line of defense, even though it's fetched straight from GitHub.
 getgenv().__sl4shAuth = { key = validKey, hwid = validHwid }
 
-local src = hubSrc(validKey, validHwid)
+local src = hubSrc()
 if not src or src == "" then
 	warn("sl4sh loader: hub.luau'ni yuklab bo'lmadi")
 	return
