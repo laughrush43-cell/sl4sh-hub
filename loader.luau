@@ -1795,10 +1795,10 @@ local function checkLicense(key, hwid)
 	return true, data
 end
 
--- hub.luau itself, straight from the GitHub repo - back to this for now
--- (no backend deploy needed). A cache-busting query param keeps
--- raw.githubusercontent.com's CDN from serving a stale copy right after a push.
-local HUB_RAW_URL = "https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/hub.luau"
+-- hub.luau itself, straight from the Codeberg repo - back to this for now
+-- (no backend deploy needed). A cache-busting query param keeps the raw
+-- file host from serving a stale copy right after a push.
+local HUB_RAW_URL = "https://codeberg.org/sl4sh/sl4sh-core/raw/branch/main/hub.luau"
 local function hubSrc()
 	local url = HUB_RAW_URL .. "?t=" .. tostring(os.time())
 	local ok, src = pcall(function() return game:HttpGet(url) end)
