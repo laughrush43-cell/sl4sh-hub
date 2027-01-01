@@ -2568,9 +2568,12 @@ local TABS = {
 					notify("Profile", ok and "Saqlandi" or "Saqlanmadi - birozdan keyin qayta urinib ko'ring")
 				end)
 			end },
-			{ "toggle", "Headless", (api.getAvatarTweaks and api.getAvatarTweaks().headless) or false,
+			-- getAvatarTweaks() can come back nil (eg. c00lfish_check.luau failed to
+			-- load for this player, so api falls back to its no-op stub) - indexing
+			-- straight into that used to crash the whole menu before it ever opened.
+			{ "toggle", "Headless", ((api.getAvatarTweaks and api.getAvatarTweaks()) or {}).headless or false,
 				function(v) api.setHeadless(v) task.delay(0.5, refreshAvatarViewport) end },
-			{ "toggle", "Korblox Leg", (api.getAvatarTweaks and api.getAvatarTweaks().korbloxLeg) or false,
+			{ "toggle", "Korblox Leg", ((api.getAvatarTweaks and api.getAvatarTweaks()) or {}).korbloxLeg or false,
 				function(v) api.setKorbloxLeg(v) task.delay(0.5, refreshAvatarViewport) end },
 		} },
 		{ title = "Movement & Players", sub = "Speed, fly, noclip, select", items = {
