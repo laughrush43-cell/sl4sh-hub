@@ -1852,8 +1852,15 @@ local function startPlotBrowser()
 			root.CFrame = model:GetPivot() * CFrame.new(0, 3, 10)
 			task.wait(1.5)
 		end
-		api.claimPlot(plotName)
-		task.wait(0.4)
+		claimBtn.Text = "Claiming..."
+		-- force=true skips Obdurate's own "switch house?" confirm dialog, which
+		-- is parented to its main window and permanently hidden here - without
+		-- it, claiming any plot while already owning a house silently did
+		-- nothing (the dialog nobody could see or answer). Browsing to a plot
+		-- and pressing Claim is already the player's confirmation.
+		local result = api.claimPlot(plotName, nil, true)
+		task.wait(0.5)
+		notify("House", result and ("Claimed " .. plotName) or "Failed to claim - see log")
 		closeBrowser()
 	end)
 
@@ -2074,6 +2081,22 @@ openAvatarSaveLoad = function()
 	closeBtn.Activated:Connect(closeModal)
 	dim.Activated:Connect(closeModal)
 
+	-- glassButton() draws a child "Glass" frame over the control to fake a
+	-- background, which is fine for a button's static caption (drawn as its
+	-- own label on top of that frame) but hides a TextBox's own live-typed
+	-- text, since a child always renders over its parent's own text. So the
+	-- glass goes behind as a sibling instead, and the box stays on top.
+	local nameBg = Instance.new("Frame")
+	nameBg.BackgroundColor3 = WHITE
+	nameBg.BorderSizePixel = 0
+	nameBg.ZIndex = 1
+	nameBg.Position = UDim2.fromOffset(20, 66)
+	nameBg.Size = UDim2.new(1, -116, 0, 32)
+	nameBg.Parent = modal
+	corner(nameBg, R_SMALL)
+	stroke(nameBg)
+	layer(nameBg, T.Card2, T.Card2Band, 0.9)
+
 	local nameBox = Instance.new("TextBox")
 	nameBox.PlaceholderText = "Nom (masalan: asosiy)"
 	nameBox.Text = ""
@@ -2082,12 +2105,12 @@ openAvatarSaveLoad = function()
 	nameBox.TextColor3 = T.Text
 	nameBox.PlaceholderColor3 = T.Sub
 	nameBox.ClearTextOnFocus = false
+	nameBox.BackgroundTransparency = 1
 	nameBox.BorderSizePixel = 0
+	nameBox.ZIndex = 2
 	nameBox.Position = UDim2.fromOffset(20, 66)
 	nameBox.Size = UDim2.new(1, -116, 0, 32)
 	nameBox.Parent = modal
-	local nameBg = glassButton(nameBox, T.Card2, T.Card2Band, 0.9, R_SMALL)
-	nameBg.Text = ""
 
 	local saveBtn = make("TextButton", {
 		Text = "SAVE", Font = T.FontBold, TextSize = 12, TextColor3 = T.Ink, AutoButtonColor = false,
@@ -2214,6 +2237,16 @@ do
 		end
 	end
 
+	-- Drops any nameplate/tag GUI carried over from the real character -
+	-- a cloned plushie or ghost showing the player's own floating tag looks wrong.
+	local function stripTags(clone)
+		for _, d in ipairs(clone:GetDescendants()) do
+			if d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
+				pcall(function() d:Destroy() end)
+			end
+		end
+	end
+
 	local function buildTpToolHandle(tool)
 		local handle = Instance.new("Part")
 		handle.Name = "Handle"
@@ -2229,6 +2262,7 @@ do
 		local ok, clone = pcall(function() return char:Clone() end)
 		if not ok or not clone then return end
 		stripForPlushie(clone)
+		stripTags(clone)
 		pcall(function() clone:ScaleTo(0.35) end)
 		clone.Name = "Plushie"
 		clone.Parent = tool
@@ -2243,34 +2277,83 @@ do
 		end
 	end
 
+	local TP_MAX_RANGE = 5000
+	local TP_GHOST_MAX_LEAN = math.rad(16)
+	local TP_LEAN_STIFFNESS = 36
+	local TP_LEAN_DAMPING = 11
+	local TP_YAW_STIFFNESS = 18
+	local TP_YAW_DAMPING = 8
+
 	local function setupTpTool(tool)
 		local ghost
-		local mouseConn
 		local clickConn
+		local heartbeatConn
 		local dashTween
+		local lastHitPos
+		local leanAngle = 0
+		local leanVel = 0
+		local leanAxis = Vector3.new(1, 0, 0)
+		local facingYaw = 0
+		local facingYawVel = 0
+		local cachedStandOffset
+		local cachedChar
 
 		local function destroyGhost()
+			if heartbeatConn then
+				heartbeatConn:Disconnect()
+				heartbeatConn = nil
+			end
 			if ghost then
 				pcall(function() ghost:Destroy() end)
 				ghost = nil
 			end
 		end
 
+		-- Cloning the character right as its body is mid-rebuild (eg. right
+		-- after equipping, or while an avatar change is still replicating in)
+		-- can catch it with most limbs missing - a couple of retries a beat
+		-- apart almost always lands on a complete rig instead.
+		local function characterPartCount(char)
+			local n = 0
+			for _, d in ipairs(char:GetChildren()) do
+				if d:IsA("BasePart") then n += 1 end
+			end
+			return n
+		end
+
 		local function makeGhost()
 			local char = player.Character
 			if not char then return end
+			for attempt = 1, 4 do
+				if characterPartCount(char) >= 10 then break end
+				task.wait(0.15)
+			end
 			local ok, clone = pcall(function() return char:Clone() end)
 			if not ok or not clone then return end
 			stripForPlushie(clone)
+			stripTags(clone)
 			for _, d in ipairs(clone:GetDescendants()) do
 				if d:IsA("BasePart") then
 					d.Anchored = true
-					d.Transparency = math.clamp(d.Transparency + 0.55, 0.55, 0.9)
+					-- A part that was already basically invisible (eg. the
+					-- HumanoidRootPart, at Transparency 1) is a rig helper, not
+					-- body - bumping it toward 0.55-0.9 used to make it show up
+					-- as a faint floating cube. Leave anything that see-through alone.
+					if d.Transparency < 0.95 then
+						d.Transparency = math.clamp(d.Transparency + 0.55, 0.55, 0.9)
+					end
 				end
 			end
 			clone.Name = "TPGhost"
 			clone.Parent = workspace
 			ghost = clone
+			lastHitPos = nil
+			leanAngle = 0
+			leanVel = 0
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			local look = hrp and hrp.CFrame.LookVector or Vector3.new(0, 0, -1)
+			facingYaw = math.atan2(-look.X, -look.Z)
+			facingYawVel = 0
 		end
 
 		local function unanchorNow()
@@ -2281,32 +2364,141 @@ do
 			end
 		end
 
+		-- mouse.Hit always returns a CFrame even over open sky (it just lands
+		-- on the far clip plane), so a real surface hit (mouse.Target) is
+		-- required too, and a too-far hit is capped to TP_MAX_RANGE studs
+		-- from the player rather than letting a horizon click fling them off.
+		local function resolveTarget(mouse, hrp)
+			if not mouse.Target or not mouse.Hit then return nil end
+			local hitPos = mouse.Hit.Position
+			local offset = hitPos - hrp.Position
+			local dist = offset.Magnitude
+			if dist > TP_MAX_RANGE and dist > 0 then
+				hitPos = hrp.Position + offset.Unit * TP_MAX_RANGE
+			end
+			return hitPos
+		end
+
+		-- mouse.Hit is the ground surface itself; the root sits however far
+		-- above that the character's own feet are, or it (and the ghost
+		-- preview) lands embedded in the floor. HipHeight + half the root's
+		-- size assumes a stock rig and was wrong for custom/scaled ones (it
+		-- put the root only ~1 stud up when the real gap was ~3 studs) - the
+		-- model's own bounding box gives the true gap for any rig.
+		-- Expensive-ish (walks the whole model), so cached per character
+		-- instead of recomputed every aiming frame - it only needs to change
+		-- when the player respawns into a new character.
+		local function standOffsetFor(char, hrp)
+			if cachedChar == char and cachedStandOffset then
+				return cachedStandOffset
+			end
+			local offset = 3
+			local ok, cf, size = pcall(function() return char:GetBoundingBox() end)
+			if ok and cf and size and size.Y > 0 then
+				local raw = hrp.Position.Y - (cf.Position.Y - size.Y / 2)
+				if raw == raw and raw > 0 then
+					offset = math.clamp(raw, 0.1, 10)
+				end
+			end
+			cachedChar = char
+			cachedStandOffset = offset
+			return offset
+		end
+
+		local function standPosFor(hitPos, standOffset)
+			return hitPos + Vector3.new(0, standOffset, 0)
+		end
+
+		-- A small physics illusion: while the aim point is moving, the ghost
+		-- springs toward a lean tilted away from the direction of travel (it
+		-- trails behind, like a plushie on a stick); once the mouse settles
+		-- the target drops back to upright and the same spring eases it
+		-- straight again, instead of snapping. The target (not a one-shot
+		-- kick added to velocity every frame) is what keeps this stable
+		-- during a long drag instead of pinning the lean at max forever.
+		local TP_LEAN_DEADZONE = 1.5 -- studs/sec; ignores camera/raycast jitter while the mouse sits still
+		local TP_LEAN_GAIN = 0.01 -- radians of target lean per stud/sec of aim speed
+
+		local function poseGhost(hitPos, hrp, standOffset, dt)
+			if not ghost then return end
+
+			local flatDelta = lastHitPos and (hitPos - lastHitPos) or Vector3.new(0, 0, 0)
+			flatDelta = Vector3.new(flatDelta.X, 0, flatDelta.Z)
+			lastHitPos = hitPos
+
+			local speed = flatDelta.Magnitude / math.max(dt, 1 / 240)
+			local moving = speed > TP_LEAN_DEADZONE
+			if moving then
+				leanAxis = flatDelta.Unit:Cross(Vector3.new(0, 1, 0))
+			end
+			local targetLean = moving and math.clamp(speed * TP_LEAN_GAIN, 0, TP_GHOST_MAX_LEAN) or 0
+
+			local accel = (targetLean - leanAngle) * TP_LEAN_STIFFNESS - leanVel * TP_LEAN_DAMPING
+			leanVel += accel * dt
+			leanAngle = math.clamp(leanAngle + leanVel * dt, -TP_GHOST_MAX_LEAN, TP_GHOST_MAX_LEAN)
+
+			local standPos = standPosFor(hitPos, standOffset)
+
+			-- Facing needs its own spring too: snapping yaw straight from the
+			-- raw per-frame delta span every tiny wobble in the aim point
+			-- (camera jitter, a passing NPC breaking the ray for a frame)
+			-- into a full instant flip - the exact "tez aylanish" flicker.
+			-- TP_LEAN_DEADZONE already filters noise out of the lean; only a
+			-- delta clearly above it is trusted enough to redirect facing too.
+			if speed > TP_LEAN_DEADZONE * 2 then
+				local targetYaw = math.atan2(-flatDelta.Unit.X, -flatDelta.Unit.Z)
+				local diff = (targetYaw - facingYaw + math.pi) % (2 * math.pi) - math.pi
+				local accelYaw = diff * TP_YAW_STIFFNESS - facingYawVel * TP_YAW_DAMPING
+				facingYawVel += accelYaw * dt
+				facingYaw += facingYawVel * dt
+			else
+				facingYawVel *= 0.8
+			end
+
+			local cf = CFrame.new(standPos) * CFrame.fromAxisAngle(leanAxis, leanAngle) * CFrame.Angles(0, facingYaw, 0)
+			pcall(function() ghost:PivotTo(cf) end)
+		end
+
 		tool.Equipped:Connect(function(mouse)
 			makeGhost()
-			mouseConn = mouse.Move:Connect(function()
-				if ghost and mouse.Hit then
-					pcall(function() ghost:PivotTo(mouse.Hit) end)
+			heartbeatConn = RunService.Heartbeat:Connect(function(dt)
+				local char = player.Character
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if not hrp or not hum then return end
+				local hitPos = resolveTarget(mouse, hrp)
+				if not hitPos then
+					if ghost then ghost.Parent = nil end
+					return
 				end
+				if ghost and ghost.Parent ~= workspace then
+					ghost.Parent = workspace
+				end
+				poseGhost(hitPos, hrp, standOffsetFor(char, hrp), dt)
 			end)
 			-- Re-equipping used to add a second (third, fourth...) copy of this
 			-- listener every time, since only mouseConn was ever cleaned up on
 			-- Unequipped - several of them firing off one click raced each other
 			-- over hrp.Anchored and could leave it stuck true.
 			clickConn = mouse.Button1Down:Connect(function()
-				if not ghost or not mouse.Hit then return end
 				local char = player.Character
 				local hrp = char and char:FindFirstChild("HumanoidRootPart")
 				local hum = char and char:FindFirstChildOfClass("Humanoid")
 				if not hrp or not hum then return end
+				local hitPos = resolveTarget(mouse, hrp)
+				if not hitPos then
+					notify("TP Tool", "Bu yerga tushib bo'lmaydi")
+					return
+				end
 				if dashTween then
 					pcall(function() dashTween:Cancel() end)
 				end
-				-- mouse.Hit is the ground surface itself; HumanoidRootPart sits
-				-- HipHeight + half its own height above that, or the character
-				-- lands embedded in the floor.
-				local standOffset = hum.HipHeight + hrp.Size.Y / 2
-				local targetPos = mouse.Hit.Position + Vector3.new(0, standOffset, 0)
-				local look = hrp.CFrame.LookVector
+				local targetPos = standPosFor(hitPos, standOffsetFor(char, hrp))
+				-- Turn to face the direction actually being travelled, not
+				-- whatever the player happened to be facing before the dash.
+				local moveDir = targetPos - hrp.Position
+				moveDir = Vector3.new(moveDir.X, 0, moveDir.Z)
+				local look = moveDir.Magnitude > 0.05 and moveDir.Unit or hrp.CFrame.LookVector
 				local targetCF = CFrame.new(targetPos, targetPos + Vector3.new(look.X, 0, look.Z))
 				local dist = (hrp.Position - targetPos).Magnitude
 				local dur = math.clamp(dist / 160, 0.05, 0.3)
@@ -2324,10 +2516,6 @@ do
 		end)
 
 		tool.Unequipped:Connect(function()
-			if mouseConn then
-				mouseConn:Disconnect()
-				mouseConn = nil
-			end
 			if clickConn then
 				clickConn:Disconnect()
 				clickConn = nil
@@ -2453,7 +2641,36 @@ local TABS = {
 			{ "button", "Teleport Home", function() api.teleportToHouse() end },
 		} },
 		{ title = "Door & Access", sub = "", items = {
-			{ "button", "Toggle Door", function() api.toggleDoor() end },
+			{ "button", "Toggle Door", function()
+				task.spawn(function()
+					api.toggleDoor()
+					task.wait(0.4)
+					-- Obdurate's own door-state check (doorOpen()) reads a native
+					-- HouseControlGui that only exists while the player has that
+					-- menu open, so it was always false and the real toggle gave
+					-- no usable feedback - read the door's own ProximityPrompt
+					-- instead, which flips its ActionText once the server
+					-- actually changes state.
+					local action
+					for _, model in ipairs(workspace:GetChildren()) do
+						if model:IsA("Model") then
+							local anchor = model:FindFirstChild("DoorPromptAnchor")
+							local prompt = anchor and anchor:FindFirstChild("FrontDoorPrompt")
+							if prompt then
+								action = prompt.ActionText
+								break
+							end
+						end
+					end
+					if action == "Close door" then
+						notify("Door", "Eshik ochildi")
+					elseif action == "Open door" then
+						notify("Door", "Eshik yopildi")
+					else
+						notify("Door", "Almashtirildi")
+					end
+				end)
+			end },
 			{ "dangerButton", "Remove House", function()
 				-- api.removeHouseAsk() shows Obdurate's own confirm dialog, which is
 				-- parented to its main window - permanently hidden here, since this
