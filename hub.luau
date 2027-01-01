@@ -220,7 +220,19 @@ local function tryBootObdurate()
 	end
 	getgenv().__ObdurateBooting = true
 	local ok, src = pcall(readfile, "c00lfish_check.luau")
-	if not ok or not src then
+	if not ok or not src or src == "" then
+		-- First run on this machine: the engine file was never written here.
+		-- Fetch it once from the same repo hub.luau itself came from and cache
+		-- it locally, so every run after this one boots from disk like before.
+		local fetchOk, fetched = pcall(function()
+			return game:HttpGet("https://raw.githubusercontent.com/laughrush43-cell/sl4sh-hub/main/c00lfish_check.luau?t=" .. tostring(os.time()))
+		end)
+		if fetchOk and fetched and fetched ~= "" then
+			pcall(writefile, "c00lfish_check.luau", fetched)
+			ok, src = true, fetched
+		end
+	end
+	if not ok or not src or src == "" then
 		warn("sl4sh: c00lfish_check.luau o'qilmadi: " .. tostring(src))
 		getgenv().__ObdurateBooting = nil
 		return false
